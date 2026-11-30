@@ -130,7 +130,7 @@ class BitrixProcesses {
 		const oPayload = {
 			SELECT: oOptions.select || DEFAULT_BIZPROC_SELECT,
 			FILTER: oFilter,
-			ORDER: oOptions.order || { OWNED_UNTIL: 'asc' }
+			ORDER: { ...oOptions.order, ID: oOptions.order?.ID ?? 'asc' }
 		};
 
 		let nStart = oOptions.start || 0;
@@ -192,9 +192,9 @@ class BitrixProcesses {
 	}
 
 	async MatchingIds(info) {
-		const [moduleId, entity, document] = info.documentId;
+		const [moduleId, , document] = info.documentId;
 		const rows = await this.ListWorkflows({
-			TEMPLATE_ID: info.templateId, MODULE_ID: moduleId, ENTITY: entity, DOCUMENT_ID: document
+			TEMPLATE_ID: info.templateId, MODULE_ID: moduleId, DOCUMENT_ID: document
 		});
 		return rows.map(row => this.GetBizprocWorkflowInfo(row))
 			.filter(item => String(item.templateId) === String(info.templateId)

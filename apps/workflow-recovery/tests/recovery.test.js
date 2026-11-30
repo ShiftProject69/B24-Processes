@@ -112,3 +112,27 @@ test('continues processing after a template lookup fails for one candidate', asy
 	assert.equal(report.errors[0].workflowId, 'other');
 	assert.equal(report.started[0].sourceWorkflowId, 'old');
 });
+
+test('equal lock times across pages return every workflow ID once', async () => {
+	const records = ['A', 'B', 'C'].map(ID => ({ ...old, ID }));
+	const client = { async DoRequest(method, { ORDER, start }) {
+		// The API may reorder tied rows between requests without a unique sort key.
+		const ordered = ORDER.ID === 'asc' || start === 0
+			? records : [records[2], records[0], records[1]];
+		return { result: ordered.slice(start, start + 2), next: start === 0 ? 2 : null };
+	} };
+	const rows = await new BitrixProcesses(client).GetStuckBizprocWorkflows({ now });
+	assert.deepEqual(rows.map(row => row.ID), ['A', 'B', 'C']);
+});
+
+test('matching a CRM dynamic document uses a broad REST filter and checks entity locally', async () => {
+	const entity = 'Bitrix\\Crm\\Integration\\BizProc\\Document\\Dynamic';
+	const document = 'DYNAMIC_1342_4159';
+	const row = { ...old, DOCUMENT_ID: document, ENTITY: entity };
+	const client = { async DoRequest(method, { FILTER }) {
+		assert.deepEqual(FILTER, { MODULE_ID: 'crm', DOCUMENT_ID: document, TEMPLATE_ID: '42' });
+		return { result: [row, { ...row, ID: 'other', ENTITY: 'OtherEntity' }] };
+	} };
+	const recovery = new BitrixProcesses(client);
+	assert.deepEqual(await recovery.MatchingIds(recovery.GetBizprocWorkflowInfo(row)), ['old']);
+});
