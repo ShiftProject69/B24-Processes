@@ -1,11 +1,12 @@
 import { loadBitrixConfig } from '../../shared/config.js';
 import BitrixClient from '../../shared/bitrix/client.js';
 import BitrixProcesses from './bitrixProcesses.js';
+import { createPacedClient } from './pacedClient.js';
 import Cron from './cron.js';
 import { CreateServer } from './server.js';
 
 const bitrix = new BitrixClient(loadBitrixConfig());
-const recovery = new BitrixProcesses(bitrix);
+const recovery = new BitrixProcesses(createPacedClient(bitrix));
 
 const nPort = Number(process.env.PORT || 3000);
 if (!Number.isInteger(nPort) || nPort <= 0) {

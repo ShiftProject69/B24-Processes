@@ -50,7 +50,7 @@ function scenario(options = {}) {
 		}
 	});
 	const recovery = new BitrixProcesses(bitrix, async ms => { delays.push(ms); });
-	return { run: () => recovery.RestartStuckBizprocWorkflows({ now, dryRun: options.dryRun ?? false }),
+	return { run: () => recovery.RestartStuckBizprocWorkflows({ now, record: options.record, dryRun: options.dryRun ?? false }),
 		calls, delays, attempts: () => attempts };
 }
 
@@ -135,4 +135,13 @@ test('matching a CRM dynamic document uses a broad REST filter and checks entity
 	} };
 	const recovery = new BitrixProcesses(client);
 	assert.deepEqual(await recovery.MatchingIds(recovery.GetBizprocWorkflowInfo(row)), ['old']);
+});
+
+test('reports recovery stages and links the old ID to the observed replacement', async () => {
+	const events = [];
+	const s = scenario({ lost: true, visible: true, record: (event, fields) => events.push({ event, fields }) });
+	await s.run();
+	assert.deepEqual(events.map(item => item.event), ['terminating', 'terminated', 'starting', 'observed']);
+	assert.equal(events.at(-1).fields.workflowId, 'old');
+	assert.deepEqual(events.at(-1).fields.activeIds, ['new']);
 });

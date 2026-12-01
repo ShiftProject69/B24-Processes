@@ -25,6 +25,7 @@ test('ScheduleRestartStuckBizprocWorkflows schedules restart at 08:00 and 18:00 
 				return { total: 0, skipped: [], terminated: [], started: [], observed: [], errors: [] };
 			}
 		},
+		openReport: async () => ({ write: async () => {}, close: async () => {} }),
 		Cron: oCronClient,
 		stuckMinutes: 7
 	});
@@ -34,7 +35,9 @@ test('ScheduleRestartStuckBizprocWorkflows schedules restart at 08:00 and 18:00 
 
 	assert.equal(oCronClient.schedules[0].expression, '0 8,18 * * *');
 	assert.equal(oCronClient.schedules[0].options.timezone, 'Europe/Warsaw');
+	assert.equal(typeof aCalls[0].record, 'function');
 	assert.deepEqual(aCalls[0], {
+		record: aCalls[0].record,
 		dryRun: false,
 		stuckMinutes: 7
 	});

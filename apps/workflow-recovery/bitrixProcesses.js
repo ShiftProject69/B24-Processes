@@ -202,7 +202,7 @@ class BitrixProcesses {
 			.map(item => item.workflowId);
 	}
 
-	async StartAndVerify(info, parameters, baseline, report) {
+	async StartAndVerify(info, parameters, baseline, report, record) {
 		let failure;
 		for (let attempt = 0; attempt < 2; attempt++) {
 			try {
@@ -210,6 +210,7 @@ class BitrixProcesses {
 				if (typeof id !== 'string' || !id.trim() || id === info.workflowId) {
 					throw new Error('Start response missing new ID');
 				}
+				await record?.('started', { ...info, newId: id });
 				report.started.push({ ...info, sourceWorkflowId: info.workflowId, workflowId: id });
 				return;
 			} catch (error) {
@@ -229,6 +230,7 @@ class BitrixProcesses {
 				const ids = await this.MatchingIds(info);
 				const added = ids.filter(id => id && !baseline.has(id));
 				if (added.length) {
+					await record?.('observed', { ...info, activeIds: added });
 					report.observed.push({ ...info, activeIds: added });
 					return;
 				}
@@ -247,6 +249,7 @@ class BitrixProcesses {
 			dryRun, lockedBefore, total: 0, planned: [], skipped: [],
 			terminated: [], started: [], observed: [], errors: []
 		};
+		const { record } = options;
 		const seen = new Set();
 		const templates = new Map();
 		const parameters = options.parameters || {};
@@ -258,11 +261,15 @@ class BitrixProcesses {
 			report.total++;
 			if (!info.workflowId || !info.templateId || info.documentId?.length !== 3
 				|| !info.documentId.every(Boolean)) {
-				report.skipped.push({ ...info, reason: 'Missing workflow, template or document ID' });
+				const skipped = { ...info, reason: 'Missing workflow, template or document ID' };
+				report.skipped.push(skipped);
+				await record?.('skipped', skipped);
 				continue;
 			}
 			if (!(this.GetLockTime(row) < Date.parse(lockedBefore))) {
-				report.skipped.push({ ...info, reason: 'Missing, invalid or unexpired lock' });
+				const skipped = { ...info, reason: 'Missing, invalid or unexpired lock' };
+				report.skipped.push(skipped);
+				await record?.('skipped', skipped);
 				continue;
 			}
 			report.planned.push(info);
@@ -285,23 +292,30 @@ class BitrixProcesses {
 					this.GetBizprocWorkflowField(item, ['ID']) === info.workflowId);
 				const lock = this.GetLockTime(current);
 				if (!(lock < Date.parse(this.GetBizprocLockedBefore(options)))) {
-					report.skipped.push({ ...info, reason: 'Workflow disappeared or lock no longer stale' });
+					const skipped = { ...info, reason: 'Workflow disappeared or lock no longer stale' };
+					report.skipped.push(skipped);
+					await record?.('skipped', skipped);
 					continue;
 				}
 
 				stage = 'terminate';
+				await record?.('terminating', info);
 				const status = 'Автоматическая остановка для восстановления. Блокировка истекла '
 					+ new Date(lock).toISOString() + ', порог просрочки ' + (options.stuckMinutes ?? 5) + ' мин.';
 				if (await this.TerminateBizprocWorkflow(info.workflowId, status) !== true) {
 					throw new Error('Termination not confirmed');
 				}
 				report.terminated.push(info.workflowId);
+				await record?.('terminated', info);
 				if ((await this.ListWorkflows(byId)).length) throw new Error('Old workflow still active');
 
 				stage = 'start';
-				await this.StartAndVerify(info, parameters, baseline, report);
+				await record?.('starting', info);
+				await this.StartAndVerify(info, parameters, baseline, report, record);
 			} catch (error) {
-				report.errors.push({ ...info, stage, message: error.message });
+				const detail = { ...info, stage, message: error.message, code: error.code, status: error.status };
+				report.errors.push(detail);
+				await record?.('error', detail);
 			}
 		}
 		return report;
