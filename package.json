@@ -6,7 +6,10 @@
     "test": "node --test",
     "start": "node apps/workflow-recovery/index.js",
     "start:workflow-recovery": "node apps/workflow-recovery/index.js",
-    "start:fakturownia-sync": "node apps/fakturownia-sync/index.js"
+    "start:fakturownia-sync": "node apps/fakturownia-sync/index.js",
+    "preview:ads-idoc": "node apps/ads-idoc/preview.js",
+    "evaluate:ads-idoc": "node apps/ads-idoc/evaluate.js",
+    "start:ads-idoc": "node apps/ads-idoc/server.js"
   },
   "dependencies": {
     "dotenv": "^16.3.1",
