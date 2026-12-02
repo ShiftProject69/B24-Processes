@@ -26,6 +26,10 @@ module.exports = {
 			autorestart: true,
 			stop_exit_codes: [78],
 			env: { NODE_ENV: 'production' }
+		},
+		{
+			name: 'ads-idoc', script: 'apps/ads-idoc/server.js', cwd: __dirname,
+			out_file: '/dev/null', error_file: '/dev/null', instances: 1, exec_mode: 'fork'
 		}
 	]
 };
