@@ -75,9 +75,10 @@ export function applyFieldRules(fields) {
 	}
 }
 
-export async function recognize({ item, types, portalUrl, key, model }) {
+export async function recognize({ item, types, portalUrl, key, model, trace = () => {} }) {
 	const files = item[fileField];
 	if (!files?.length) throw new Error('В карточке нет сканов.');
+	await trace('download-scans');
 	const scans = [];
 	for (const file of files) scans.push(await readScan(file, portalUrl, scans.length + 1));
 	const nullable = { type: ['string', 'null'] };
@@ -97,6 +98,7 @@ export async function recognize({ item, types, portalUrl, key, model }) {
 			required: ['kind', 'evidence', 'answerTerm'], additionalProperties: false
 		}, typeId: { type: ['string', 'null'], enum: [...types.map(t => t.id), null] }
 	};
+	await trace('request-model');
 	const response = await fetch('https://api.openai.com/v1/responses', {
 		method: 'POST', redirect: 'error', signal: AbortSignal.timeout(120000),
 		headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
@@ -119,7 +121,7 @@ export async function recognize({ item, types, portalUrl, key, model }) {
 			} } }
 		})
 	});
-	if (!response.ok) throw new Error('OpenAI responses: HTTP ' + response.status);
+	if (!response.ok) throw Object.assign(new Error('OpenAI responses: HTTP ' + response.status), { status: response.status });
 	const answer = await response.json();
 	if (answer.status !== 'completed') throw new Error('Модель не завершила ответ.');
 	const fields = JSON.parse(answer.output.flatMap(o => o.content || []).find(c => c.type === 'output_text').text);

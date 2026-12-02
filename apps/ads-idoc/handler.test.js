@@ -84,3 +84,29 @@ test('zero period references are empty, a concurrent manual selection is preserv
 		assert.equal(f.item[fields.year], '2591');
 	}
 });
+
+test('authenticated webhook writes a private stage report without payloads or error text', async t => {
+	const { mkdtemp, readdir, readFile, rm } = await import('node:fs/promises');
+	const { tmpdir } = await import('node:os');
+	const { join } = await import('node:path');
+	const dir = await mkdtemp(join(tmpdir(), 'idoc-report-'));
+	t.after(() => rm(dir, { recursive: true, force: true }));
+	const server = webhookServer({ secret: 'private-key', reportDirectory: dir, processItem: async (id, trace) => {
+		await trace('request-model');
+		throw Object.assign(new Error('private document content'), { status: 429 });
+	} });
+	server.listen(0, '127.0.0.1');
+	await once(server, 'listening');
+	t.after(() => new Promise(resolve => server.close(resolve)));
+	const url = 'http://127.0.0.1:' + server.address().port + '/hooks/ads-idoc?id=1735';
+	assert.equal((await fetch(url)).status, 403);
+	assert.deepEqual(await readdir(dir), []);
+	assert.equal((await fetch(url + '&key=private-key')).status, 502);
+	const [file] = await readdir(dir);
+	const content = await readFile(join(dir, file), 'utf8');
+	assert.doesNotMatch(content, /private-key|private document content|https?:/);
+	const events = content.trim().split('\n').map(line => JSON.parse(line));
+	assert.deepEqual(events.map(e => e.event), ['received', 'request-model', 'failed']);
+	assert.ok(events.every(e => e.cardId === '1735'));
+	assert.equal(events.at(-1).upstreamStatus, 429);
+});

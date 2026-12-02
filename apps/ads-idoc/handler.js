@@ -30,12 +30,16 @@ async function periodId(client, list, name) {
 export function createProcessor({ client, options, write = false, extract = recognize, getTypes = documentTypes }) {
 	const active = new Map();
 	const read = async id => (await client.DoRequest('crm.item.get', { entityTypeId: 1290, id })).result.item;
-	async function processItem(id) {
+	async function processItem(id, trace) {
+		await trace('read-card');
 		const item = await read(id);
 		if (item.stageId !== stages.input) return { status: 'skipped-stage' };
 		if (!item[fields.files]?.length || !item[fields.received]) return { status: 'missing-scan-or-date' };
+		await trace('load-types');
 		const types = await getTypes(client);
-		const ai = await extract({ ...options, item, types });
+		await trace('recognize', { fileCount: item[fields.files].length });
+		const ai = await extract({ ...options, item, types, trace });
+		await trace('prepare-fields', { pages: ai.pages, inputTokens: ai.inputTokens, outputTokens: ai.outputTokens });
 		const date = item[fields.received].slice(0, 10);
 		const proposed = { stageId: stages.review };
 		for (const key of ['sender', 'recipient', 'description', 'pages', 'term']) {
@@ -44,15 +48,18 @@ export function createProcessor({ client, options, write = false, extract = reco
 		if (types.some(t => t.id === ai.typeId)) proposed[fields.typeId] = [ai.typeId];
 		if (isUnfilled(fields.month, item[fields.month])) proposed[fields.month] = await periodId(client, 93, date.slice(5, 7));
 		if (isUnfilled(fields.year, item[fields.year])) proposed[fields.year] = await periodId(client, 95, date.slice(0, 4));
+		await trace('recheck-card');
 		const latest = await read(id);
 		if (sources(item) !== sources(latest)) return { status: 'changed-during-processing' };
 		for (const key of Object.keys(proposed)) {
 			if (key !== 'stageId' && (!isUnfilled(key, item[key]) || !isUnfilled(key, latest[key]))) delete proposed[key];
 		}
 		if (!write) return { status: 'preview', fieldNames: Object.keys(proposed) };
+		await trace('update-card', { fieldCount: Object.keys(proposed).length });
 		try {
 			await client.DoRequest('crm.item.update', { entityTypeId: 1290, id, fields: proposed });
 		} catch (error) {
+			await trace('verify-update');
 			const check = await read(id);
 			const matches = Object.entries(proposed).every(([key, value]) =>
 				JSON.stringify([check[key]].flat().map(String)) === JSON.stringify([value].flat().map(String)));
@@ -60,9 +67,14 @@ export function createProcessor({ client, options, write = false, extract = reco
 		}
 		return { status: 'updated' };
 	}
-	return id => {
+	return async (id, trace = () => {}) => {
 		const key = String(id);
-		if (!active.has(key)) active.set(key, processItem(key).finally(() => active.delete(key)));
+		if (!active.has(key)) active.set(key, processItem(key, trace).finally(() => active.delete(key)));
+		else {
+			const pending = active.get(key);
+			await trace('joined-active-request');
+			return pending;
+		}
 		return active.get(key);
 	};
 }
