@@ -21,7 +21,7 @@ class Cron {
 	}
 
 	ScheduleRestartStuckBizprocWorkflows() {
-		return this.Cron.schedule('0 8,18 * * *', async () => {
+		return this.Cron.schedule('0 4,11,19 * * *', async () => {
 			console.log('Перезапуск зависших бизнес-процессов в Bitrix24...');
 			let journal;
 			const record = async (event, fields) => {

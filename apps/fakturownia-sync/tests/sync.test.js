@@ -364,7 +364,7 @@ test('reads past a full source page and skips expenses', async () => {
 test('daily Warsaw schedule skips overlapping executions', () => {
 	let call;
 	scheduleSync({}, { schedule(...args) { call = args; } });
-	assert.equal(call[0], '0 9,14 * * *');
+	assert.equal(call[0], '30 7,10,13,16 * * *');
 	assert.equal(call[2].timezone, 'Europe/Warsaw');
 	assert.equal(call[2].noOverlap, true);
 });

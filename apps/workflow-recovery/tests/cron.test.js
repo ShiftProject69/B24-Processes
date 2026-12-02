@@ -15,7 +15,7 @@ function CreateFakeCron() {
 	};
 }
 
-test('ScheduleRestartStuckBizprocWorkflows schedules restart at 08:00 and 18:00 Poland time', async () => {
+test('ScheduleRestartStuckBizprocWorkflows schedules restart at 04:00, 11:00 and 19:00 Poland time', async () => {
 	const oCronClient = CreateFakeCron();
 	const aCalls = [];
 	const oCron = new Cron({
@@ -33,7 +33,7 @@ test('ScheduleRestartStuckBizprocWorkflows schedules restart at 08:00 and 18:00 
 	oCron.ScheduleRestartStuckBizprocWorkflows();
 	await oCronClient.schedules[0].handler();
 
-	assert.equal(oCronClient.schedules[0].expression, '0 8,18 * * *');
+	assert.equal(oCronClient.schedules[0].expression, '0 4,11,19 * * *');
 	assert.equal(oCronClient.schedules[0].options.timezone, 'Europe/Warsaw');
 	assert.equal(typeof aCalls[0].record, 'function');
 	assert.deepEqual(aCalls[0], {
@@ -56,6 +56,6 @@ test('ScheduleAll registers only the workflow restart job', () => {
 
 	assert.deepEqual(
 		oCronClient.schedules.map(oSchedule => oSchedule.expression),
-		['0 8,18 * * *']
+		['0 4,11,19 * * *']
 	);
 });

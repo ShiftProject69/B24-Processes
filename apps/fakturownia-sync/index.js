@@ -11,7 +11,7 @@ try {
 	const config = syncConfig();
 	const sync = new InvoiceSync(new Fakturownia(config), new Registry(bitrix, config), config);
 	scheduleSync(sync);
-	console.log('fakturownia-sync scheduled at 09:00 and 14:00 Europe/Warsaw');
+	console.log('fakturownia-sync scheduled at 07:30, 10:30, 13:30 and 16:30 Europe/Warsaw');
 } catch (error) {
 	console.error(error.message);
 	process.exitCode = 78;
