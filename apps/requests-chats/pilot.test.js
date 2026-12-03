@@ -31,7 +31,7 @@ function controls() {
 			list: { hidden: key !== 'open', ownerDocument: { createElement: () => ({}) }, append: row => rows.push(row),
 				replaceChildren: () => { rows.length = 0; }, get childElementCount() { return rows.length; } } };
 	}
-	return { status: { hidden: false }, button: { hidden: true }, filters: { hidden: true }, groups };
+	return { status: { hidden: false }, button: { hidden: true }, filters: { hidden: true }, search: { value: '' }, groups };
 }
 
 test('открытие строки №7 вызывает мессенджер после проверки OAuth и связи с чатом', async t => {
@@ -121,6 +121,25 @@ test('открытие строки №7 вызывает мессенджер �
 	assert.equal(reply.rows[0].textContent, open.rows[0].textContent);
 	reply.rows[0].onclick();
 	assert.equal(opened.at(-1), 'chat12779');
+
+	const setQuery = value => { ui.search.value = value; ui.search.oninput(); };
+	setQuery('  НОВОЕ   название ');
+	assert.equal(open.filter.textContent, 'Открытые (1)');
+	assert.equal(reply.filter.textContent, 'Требуют ответа (1)');
+	assert.equal(closed.filter.textContent, 'Закрытые (0)');
+	closed.filter.onclick();
+	assert.match(ui.status.textContent, /По вашему запросу/);
+	setQuery('#7');
+	assert.deepEqual(closed.rows.map(row => row.textContent), [title]);
+	closed.rows[0].onclick();
+	assert.equal(opened.at(-1), 'chat13657');
+	setQuery('spolka');
+	assert.deepEqual(closed.rows.map(row => row.textContent), [title]);
+	setQuery('префикса');
+	assert.deepEqual(closed.rows.map(row => row.textContent), ['Без префикса']);
+	setQuery('');
+	assert.equal(closed.filter.textContent, 'Закрытые (2)');
+	assert.equal(calls.length, 13);
 
 	const other = controls();
 	const firstCall = calls.length;

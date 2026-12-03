@@ -24,7 +24,12 @@ export async function registerTab(sdk, handler) {
 	}
 }
 
-export async function showFrame({ sdk, location, status, button, filters, groups, fetchItem = fetch }) {
+function normalizeTitle(value) {
+	return value.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '').replace(/ł/g, 'l')
+		.trim().replace(/\s+/g, ' ');
+}
+
+export async function showFrame({ sdk, location, status, button, filters, search, groups, fetchItem = fetch }) {
 	if (location.pathname === '/requests/install') {
 		status.textContent = 'Завершите установку, затем откройте настройки приложения, чтобы включить вкладку Requests.';
 		button.textContent = 'Завершить установку';
@@ -53,6 +58,8 @@ export async function showFrame({ sdk, location, status, button, filters, groups
 		let selected = 'open';
 		let loaded = false;
 		let incompleteHistory = false;
+		const items = [];
+		const labels = Object.fromEntries(Object.entries(groups).map(([key, { filter }]) => [key, filter.textContent]));
 		function selectGroup(key) {
 			selected = key;
 			for (const [name, { filter, list }] of Object.entries(groups)) {
@@ -66,12 +73,37 @@ export async function showFrame({ sdk, location, status, button, filters, groups
 					return;
 				}
 				status.hidden = groups[key].list.childElementCount > 0;
-				status.textContent = {
+				status.textContent = search.value.trim() ? 'По вашему запросу в выбранном фильтре заявок нет.' : {
 					open: 'Нет доступных открытых заявок.', closed: 'Нет доступных закрытых заявок.',
 					reply: 'Нет заявок, которые требуют ответа.'
 				}[key];
 			}
 		}
+		function render() {
+			const query = normalizeTitle(search.value);
+			incompleteHistory = false;
+			for (const { list } of Object.values(groups)) list.replaceChildren();
+			for (const { title, dialogId, group, needsReply } of items) {
+				if (query && !normalizeTitle(title).includes(query)) continue;
+				if (needsReply === null) incompleteHistory = true;
+				for (const key of needsReply ? [group, 'reply'] : [group]) {
+					const { list } = groups[key];
+					const row = list.ownerDocument.createElement('button');
+					row.type = 'button';
+					row.textContent = title;
+					row.onclick = () => sdk.im.openMessenger(dialogId);
+					list.append(row);
+				}
+			}
+			if (loaded) {
+				for (const [key, { filter, list }] of Object.entries(groups)) {
+					const partial = key === 'reply' && incompleteHistory;
+					filter.textContent = `${labels[key]} (${list.childElementCount}${partial ? '+' : ''})`;
+				}
+			}
+			selectGroup(selected);
+		}
+		search.oninput = render;
 		for (const [key, { filter }] of Object.entries(groups)) filter.onclick = () => selectGroup(key);
 		let before;
 		do {
@@ -83,6 +115,7 @@ export async function showFrame({ sdk, location, status, button, filters, groups
 			});
 			if (!response.ok) {
 				if ([401, 403].includes(response.status)) {
+					items.length = 0;
 					filters.hidden = true;
 					for (const { list } of Object.values(groups)) list.replaceChildren();
 				}
@@ -90,28 +123,14 @@ export async function showFrame({ sdk, location, status, button, filters, groups
 					? await response.text() : 'Не удалось загрузить весь список. Откройте вкладку повторно.';
 				return;
 			}
-			const { items, next } = await response.json();
-			for (const { title, dialogId, group, needsReply } of items) {
-				if (needsReply === null) incompleteHistory = true;
-				for (const key of needsReply ? [group, 'reply'] : [group]) {
-					const { list } = groups[key];
-					const row = list.ownerDocument.createElement('button');
-					row.type = 'button';
-					row.textContent = title;
-					row.onclick = () => sdk.im.openMessenger(dialogId);
-					list.append(row);
-				}
-			}
+			const { items: pageItems, next } = await response.json();
+			items.push(...pageItems);
+			loaded = !next;
+			render();
 			filters.hidden = false;
 			if (next && before && Number(next) >= Number(before)) throw new Error('Некорректная страница.');
 			before = next;
 		} while (before);
-		for (const [key, { filter, list }] of Object.entries(groups)) {
-			const partial = key === 'reply' && incompleteHistory;
-			filter.textContent += ` (${list.childElementCount}${partial ? '+' : ''})`;
-		}
-		loaded = true;
-		selectGroup(selected);
 		return;
 	}
 	button.hidden = false;
@@ -130,7 +149,7 @@ if (typeof window !== 'undefined' && window.parent !== window) {
 				groups[key] = { filter: document.getElementById(key + '-filter'), list: document.getElementById(key + '-list') };
 			}
 			showFrame({ sdk: window.BX24, location: window.location, status, button: document.getElementById('action'),
-				filters: document.getElementById('filters'), groups })
+				filters: document.getElementById('filters'), search: document.getElementById('request-search'), groups })
 				.catch(() => { status.textContent = 'Не удалось открыть приложение. Проверьте доступ и откройте его повторно.'; });
 		});
 	};

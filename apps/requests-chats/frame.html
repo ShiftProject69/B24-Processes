@@ -13,6 +13,7 @@
 		button:hover { background: #eff8fc; }
 		button:focus-visible { outline: 2px solid #0074a6; outline-offset: 3px; }
 		#filters { margin-bottom: 8px; }
+		#request-search { display: block; box-sizing: border-box; width: min(100%, 28rem); margin-bottom: 12px; padding: 9px 12px; border: 1px solid #aebbc4; border-radius: 6px; font: inherit; color: inherit; }
 		#filters button[aria-pressed="true"] { background: #e4f4ff; border-color: #77bde9; color: #134d70; }
 		#requests button { display: flex; justify-content: space-between; gap: 1em; width: 100%; text-align: left; overflow-wrap: anywhere; border: 0; border-bottom: 1px solid #e3e8ec; border-radius: 0; padding: 14px 8px; }
 		#requests button::after { content: '›'; color: #59717e; }
@@ -20,10 +21,13 @@
 	<script type="module" src="/requests/frame.js"></script>
 </head>
 <body><main>
-	<div id="filters" role="group" aria-label="Состояние заявки" hidden>
-		<button type="button" id="open-filter" aria-pressed="true" aria-controls="open-list">Открытые</button>
-		<button type="button" id="closed-filter" aria-pressed="false" aria-controls="closed-list">Закрытые</button>
-		<button type="button" id="reply-filter" aria-pressed="false" aria-controls="reply-list">Требуют ответа</button>
+	<div id="filters" hidden>
+		<input type="search" id="request-search" placeholder="Поиск по названию заявки" aria-label="Поиск по названию заявки">
+		<div role="group" aria-label="Состояние заявки">
+			<button type="button" id="open-filter" aria-pressed="true" aria-controls="open-list">Открытые</button>
+			<button type="button" id="closed-filter" aria-pressed="false" aria-controls="closed-list">Закрытые</button>
+			<button type="button" id="reply-filter" aria-pressed="false" aria-controls="reply-list">Требуют ответа</button>
+		</div>
 	</div>
 	<div id="requests"><div id="open-list"></div><div id="closed-list" hidden></div><div id="reply-list" hidden></div></div>
 	<p id="status" role="status">Откройте приложение в Битрикс24.</p>
