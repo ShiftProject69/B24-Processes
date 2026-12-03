@@ -24,7 +24,7 @@ export async function registerTab(sdk, handler) {
 	}
 }
 
-export async function showFrame({ sdk, location, status, button, list, fetchItem = fetch }) {
+export async function showFrame({ sdk, location, status, button, filters, groups, fetchItem = fetch }) {
 	if (location.pathname === '/requests/install') {
 		status.textContent = 'Завершите установку, затем откройте доступ к приложению только для Yevgeny Koval.';
 		button.textContent = 'Завершить установку';
@@ -50,6 +50,20 @@ export async function showFrame({ sdk, location, status, button, list, fetchItem
 			}
 		};
 	} else {
+		let selected = 'open';
+		let loaded = false;
+		function selectGroup(key) {
+			selected = key;
+			for (const [name, { filter, list }] of Object.entries(groups)) {
+				list.hidden = name !== selected;
+				filter.setAttribute('aria-pressed', String(name === selected));
+			}
+			if (loaded) {
+				status.hidden = groups[key].list.childElementCount > 0;
+				status.textContent = key === 'open' ? 'Нет доступных открытых заявок.' : 'Нет доступных закрытых заявок.';
+			}
+		}
+		for (const [key, { filter }] of Object.entries(groups)) filter.onclick = () => selectGroup(key);
 		let before;
 		do {
 			const token = sdk.getAuth()?.access_token;
@@ -59,24 +73,30 @@ export async function showFrame({ sdk, location, status, button, list, fetchItem
 				method: 'POST', credentials: 'omit', headers: { Authorization: 'Bearer ' + token }
 			});
 			if (!response.ok) {
-				if ([401, 403].includes(response.status)) list.replaceChildren();
+				if ([401, 403].includes(response.status)) {
+					filters.hidden = true;
+					for (const { list } of Object.values(groups)) list.replaceChildren();
+				}
 				status.textContent = [401, 403].includes(response.status)
 					? await response.text() : 'Не удалось загрузить весь список. Откройте вкладку повторно.';
 				return;
 			}
 			const { items, next } = await response.json();
-			for (const { title, dialogId } of items) {
+			for (const { title, dialogId, group } of items) {
+				const { list } = groups[group];
 				const row = list.ownerDocument.createElement('button');
 				row.type = 'button';
 				row.textContent = title;
 				row.onclick = () => sdk.im.openMessenger(dialogId);
 				list.append(row);
 			}
+			filters.hidden = false;
 			if (next && before && Number(next) >= Number(before)) throw new Error('Некорректная страница.');
 			before = next;
 		} while (before);
-		status.hidden = list.childElementCount > 0;
-		if (!status.hidden) status.textContent = 'Нет доступных заявок с чатами, в которых вы участвуете.';
+		for (const { filter, list } of Object.values(groups)) filter.textContent += ` (${list.childElementCount})`;
+		loaded = true;
+		selectGroup(selected);
 		return;
 	}
 	button.hidden = false;
@@ -90,7 +110,12 @@ if (typeof window !== 'undefined' && window.parent !== window) {
 	script.onerror = () => { status.textContent = 'Не удалось загрузить библиотеку Битрикс24.'; };
 	script.onload = () => {
 		window.BX24.init(() => {
-			showFrame({ sdk: window.BX24, location: window.location, status, button: document.getElementById('action'), list: document.getElementById('requests') })
+			const groups = {};
+			for (const key of ['open', 'closed']) {
+				groups[key] = { filter: document.getElementById(key + '-filter'), list: document.getElementById(key + '-list') };
+			}
+			showFrame({ sdk: window.BX24, location: window.location, status, button: document.getElementById('action'),
+				filters: document.getElementById('filters'), groups })
 				.catch(() => { status.textContent = 'Не удалось открыть приложение. Проверьте доступ и откройте его повторно.'; });
 		});
 	};

@@ -24,9 +24,26 @@ async function batch(client, commands) {
 	return result.result;
 }
 
+async function loadStageGroups(client, categoryId) {
+	const groups = new Map();
+	let start = 0;
+	do {
+		const page = await client.DoRequest('crm.status.list', {
+			filter: { ENTITY_ID: `DYNAMIC_${entityTypeId}_STAGE_${categoryId}` },
+			order: { ID: 'ASC' }, start
+		});
+		for (const { STATUS_ID, SEMANTICS } of page.result) {
+			if (SEMANTICS === 'S' || SEMANTICS === 'F') groups.set(STATUS_ID, 'closed');
+			if (SEMANTICS === null || SEMANTICS === '') groups.set(STATUS_ID, 'open');
+		}
+		start = page.next;
+	} while (start != null);
+	return groups;
+}
+
 async function listRequests(client, before) {
 	const { result: { items } } = await client.DoRequest('crm.item.list', {
-		entityTypeId, select: ['id', 'title'], order: { id: 'DESC' },
+		entityTypeId, select: ['id', 'title', 'categoryId', 'stageId'], order: { id: 'DESC' },
 		filter: before ? { '<id': Number(before) } : {}, start: -1
 	});
 	const lookups = {};
@@ -41,11 +58,14 @@ async function listRequests(client, before) {
 	}
 	const members = await batch(client, membership);
 	const rows = [];
-	for (const { id, title } of items) {
+	const categories = new Map();
+	for (const { id, title, categoryId, stageId } of items) {
 		const dialogId = 'chat' + chats['item_' + id]?.ID;
-		if (members[dialogId]?.some(member => String(member) === pilotUserId)) {
-			rows.push({ title: title?.trim() ? title : `Заявка №${id}`, dialogId });
-		}
+		if (!members[dialogId]?.some(member => String(member) === pilotUserId)) continue;
+		if (!categories.has(categoryId)) categories.set(categoryId, await loadStageGroups(client, categoryId));
+		const group = categories.get(categoryId).get(stageId);
+		if (!group) throw new Error('В справочнике CRM не найдена группа стадии заявки.');
+		rows.push({ title: title?.trim() ? title : `Заявка №${id}`, dialogId, group });
 	}
 	return { items: rows, next: items.length === 50 ? items.at(-1).id : null };
 }

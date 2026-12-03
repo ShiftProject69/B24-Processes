@@ -24,11 +24,14 @@ async function start(t, results) {
 }
 
 function controls() {
-	const rows = [];
-	return { status: { hidden: false }, button: { hidden: true }, rows, list: {
-		ownerDocument: { createElement: () => ({}) }, append: row => rows.push(row),
-		replaceChildren: () => { rows.length = 0; }, get childElementCount() { return rows.length; }
-	} };
+	const groups = {};
+	for (const [key, label] of [['open', 'Открытые'], ['closed', 'Закрытые']]) {
+		const rows = [];
+		groups[key] = { rows, filter: { textContent: label, setAttribute(name, value) { this[name] = value; } },
+			list: { hidden: key === 'closed', ownerDocument: { createElement: () => ({}) }, append: row => rows.push(row),
+				replaceChildren: () => { rows.length = 0; }, get childElementCount() { return rows.length; } } };
+	}
+	return { status: { hidden: false }, button: { hidden: true }, filters: { hidden: true }, groups };
 }
 
 test('открытие строки №7 вызывает мессенджер после проверки OAuth и связи с чатом', async t => {
@@ -37,23 +40,30 @@ test('открытие строки №7 вызывает мессенджер �
 		profile: { result: { ID: '1' } },
 		'crm.item.list': ({ filter, order, entityTypeId, select }) => {
 			assert.deepEqual(order, { id: 'DESC' });
-			assert.deepEqual(select, ['id', 'title']);
+			assert.deepEqual(select, ['id', 'title', 'categoryId', 'stageId']);
 			assert.equal(entityTypeId, 1388);
 			const items = filter['<id'] === 8 ? [
-				{ id: 7, title }, { id: 6, title: 'Нет чата' }, { id: 5, title: 'Нет доступа' },
-				{ id: 4, title: 'Нет среди участников' }, { id: 3, title: '<новое название>' }
+				{ id: 7, title, categoryId: 509, stageId: 'won' }, { id: 6, title: 'Нет чата' }, { id: 5, title: 'Нет доступа' },
+				{ id: 4, title: 'Нет среди участников' }, { id: 3, title: 'closed: <новое название>', categoryId: 509, stageId: 'answered' },
+				{ id: 2, title: 'Без префикса', categoryId: 510, stageId: 'answered' }
 			] : Array.from({ length: 50 }, (_, i) => ({ id: 57 - i, title: 'Нет чата' }));
 			return { result: { items } };
+		},
+		'crm.status.list': ({ filter, start }) => {
+			if (filter.ENTITY_ID === 'DYNAMIC_1388_STAGE_510') return { result: [{ STATUS_ID: 'answered', SEMANTICS: 'F' }] };
+			assert.equal(filter.ENTITY_ID, 'DYNAMIC_1388_STAGE_509');
+			return start === 0 ? { result: [{ STATUS_ID: 'won', SEMANTICS: 'S' }], next: 50 }
+				: { result: [{ STATUS_ID: 'answered', SEMANTICS: null }] };
 		},
 		batch: ({ cmd }) => {
 			if (cmd.item_57) return { result: { result: Object.fromEntries(Object.keys(cmd).map(k => [k, null])), result_error: [] } };
 			if (cmd.item_7) {
 				assert.equal(decodeURIComponent(cmd.item_7), 'im.chat.get?ENTITY_TYPE=CRM&ENTITY_ID=DYNAMIC_1388|7');
 				return { result: { result: { item_7: { ID: 13657 }, item_6: null, item_5: { ID: 55 },
-					item_4: { ID: 44 }, item_3: { ID: 12779 } }, result_error: [] } };
+					item_4: { ID: 44 }, item_3: { ID: 12779 }, item_2: { ID: 22 } }, result_error: [] } };
 			}
 			assert.equal(cmd.chat13657, 'im.chat.user.list?CHAT_ID=13657');
-			return { result: { result: { chat13657: [13, 1], chat44: [13], chat12779: ['1'] },
+			return { result: { result: { chat13657: [13, 1], chat44: [13], chat12779: ['1'], chat22: [1] },
 				result_error: { chat55: { error: 'ACCESS_ERROR' } } } };
 		}
 	});
@@ -69,11 +79,22 @@ test('открытие строки №7 вызывает мессенджер �
 	const sdk = { getAuth: () => ({ access_token: 'test-user-token' }), im: { openMessenger: id => opened.push(id) } };
 	await showFrame({ ...ui, location: tab, sdk, fetchItem: (path, opts) => fetch(base + path, opts) });
 	assert.equal(ui.status.hidden, true);
-	assert.deepEqual(ui.rows.map(row => row.textContent), [title, '<новое название>']);
-	assert.deepEqual(opened, []);
-	for (const row of ui.rows) row.onclick();
-	assert.deepEqual(opened, ['chat13657', 'chat12779']);
-	assert.equal(calls.length, 7);
+	const { open, closed } = ui.groups;
+	assert.equal(ui.filters.hidden, false);
+	assert.equal(open.filter.textContent, 'Открытые (1)');
+	assert.equal(closed.filter.textContent, 'Закрытые (2)');
+	assert.equal(open.list.hidden, false);
+	assert.equal(closed.list.hidden, true);
+	assert.deepEqual(open.rows.map(row => row.textContent), ['closed: <новое название>']);
+	open.rows[0].onclick();
+	closed.filter.onclick();
+	assert.equal(closed.list.hidden, false);
+	assert.equal(open.list.hidden, true);
+	assert.equal(closed.filter['aria-pressed'], 'true');
+	assert.deepEqual(closed.rows.map(row => row.textContent), [title, 'Без префикса']);
+	closed.rows[0].onclick();
+	assert.deepEqual(opened, ['chat12779', 'chat13657']);
+	assert.equal(calls.length, 10);
 	assert.ok(calls.every(({ url, params }) => url.startsWith(portalUrl + '/rest/') && params.auth === 'test-user-token'));
 });
 
@@ -99,8 +120,12 @@ test('пустой список и ошибки прав или REST разли�
 		const ui = controls();
 		await showFrame({ ...ui, location: tab, sdk: { getAuth: () => ({ access_token: 'test' }) },
 			fetchItem: (path, options) => fetch(base + path, options) });
-		assert.equal(ui.rows.length, 0);
+		assert.ok(Object.values(ui.groups).every(group => group.rows.length === 0));
 		assert.match(ui.status.textContent, message);
+		if (!ui.filters.hidden) {
+			ui.groups.closed.filter.onclick();
+			assert.equal(ui.status.textContent, 'Нет доступных закрытых заявок.');
+		}
 	}
 });
 
