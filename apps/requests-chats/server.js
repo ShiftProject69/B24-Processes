@@ -53,7 +53,9 @@ export function createRequestsServer({ portalUrl, fetchClient = fetch }) {
 	});
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+// В fork-режиме PM2 запускает свою обёртку и импортирует модуль по pm_exec_path.
+const entryPath = process.env.pm_exec_path || process.argv[1];
+if (entryPath && import.meta.url === pathToFileURL(entryPath).href) {
 	const { portalUrl } = loadBitrixConfig();
 	createRequestsServer({ portalUrl }).listen(Number(process.env.REQUESTS_PORT || 3012), '127.0.0.1');
 }
