@@ -1,0 +1,31 @@
+--- a/b24-deploy
++++ b/b24-deploy
+@@ -17,11 +17,12 @@
+ swap=$(mktemp -d .deploy.XXXXXXXX)
+ switched=0
+ apply_apps() {
+-  local name
+-  for name in b24-processes fakturownia-sync ads-idoc; do
++  local name standard_apps
++  standard_apps=$(node -p 'require("./ecosystem.config.cjs").apps.filter(app => app.name !== "ads-idoc").map(app => app.name).join(",")') || return 1
++  for name in b24-processes fakturownia-sync ads-idoc requests-chats; do
+     if pm2 describe "$name" >/dev/null; then pm2 delete "$name" >/dev/null || return 1; fi
+   done
+-  pm2 start ecosystem.config.cjs --only b24-processes,fakturownia-sync >/dev/null || return 1
++  pm2 start ecosystem.config.cjs --only "$standard_apps" >/dev/null || return 1
+   pm2 start /usr/bin/node --name ads-idoc --interpreter none -- apps/ads-idoc/server.js >/dev/null
+ }
+ check_apps() {
+@@ -82,6 +83,12 @@
+   sleep 1
+ done
+ test "$ready" = 1
++if [[ -f apps/requests-chats/server.js ]]; then
++  for page in admin install; do
++    curl -fsS --retry 6 --retry-delay 1 --max-time 5 -H 'Host: b24-bridge.easy-shift.com' \
++      "http://127.0.0.1/requests/$page" | grep -F 'src="/requests/frame.js"' >/dev/null
++  done
++fi
+ check_apps
+ if ((switched)); then pm2 save >/dev/null; fi
+ echo "$next" > "$state/success.tmp"

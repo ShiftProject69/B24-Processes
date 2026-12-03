@@ -41,6 +41,25 @@
 3. В списке установленных приложений откройте «Доступ» и выберите только Yevgeny Koval. Пустой список открывает доступ всем сотрудникам. Эта настройка управляет видимостью пункта в мессенджере. Сервер дополнительно проверяет личность при каждом запросе строки.
 4. Откройте приложение как администратор и нажмите «Включить вкладку Requests». Кнопка регистрирует `/requests/tab` в `IM_NAVIGATION`. Проверьте под Yevgeny открытие чата из вкладки, а под другим обычным сотрудником — отсутствие пункта. [Вкладки мессенджера](https://apidocs.bitrix24.ru/api-reference/widgets/im/navigation.html) · [Доступ к приложению](https://helpdesk.bitrix24.ru/open/17398580/)
 
+### Однократное подключение Requests к автодеплою VPS
+
+Таймер `b24-deploy.timer` запускает системный файл `/usr/local/sbin/b24-deploy`. Активный сайт Nginx также находится вне рабочего дерева Git. После публикации изменений в `main` примените их один раз в SSH-сеансе на VPS от `root`. Команды берут патчи из GitHub даже при откате серверной рабочей копии к предыдущему релизу.
+
+```bash
+(
+  set -euo pipefail
+  cd /var/www/B24-Processes
+  git fetch origin refs/heads/main:refs/remotes/origin/main
+  release=$(git rev-parse refs/remotes/origin/main)
+  staging=$(mktemp -d)
+  trap 'rm -rf -- "$staging"' EXIT
+  git archive "$release" deploy/requests | tar -x -C "$staging"
+  bash "$staging/deploy/requests/install.sh"
+)
+```
+
+Установщик приостанавливает активный таймер и ждёт завершения текущего деплоя. Он проверяет патчи на копиях действующих конфигураций, добавляет в сайт `b24-bridge.easy-shift.com` проксирование `/requests/` на `127.0.0.1:3012` с сохранением пути, проверяет `nginx -t` и перечитывает конфигурацию. При ошибке установки восстанавливает затронутые файлы. После возобновления таймера PM2 запускает приложения релиза, а автодеплой проверяет страницы `/requests/admin` и `/requests/install` через Nginx. При откате на версию до пилота убирается и процесс `requests-chats`.
+
 ## Локальная сверка ADS:iDOC
 
 Для PDF требуется команда `pdfinfo` из Poppler. Укажите служебный ключ `ADS_IDOC_OPENAI_API_KEY` и модель `ADS_IDOC_OPENAI_MODEL` в корневом `.env`.
