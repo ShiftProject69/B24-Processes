@@ -52,6 +52,7 @@ export async function showFrame({ sdk, location, status, button, filters, groups
 	} else {
 		let selected = 'open';
 		let loaded = false;
+		let incompleteHistory = false;
 		function selectGroup(key) {
 			selected = key;
 			for (const [name, { filter, list }] of Object.entries(groups)) {
@@ -59,8 +60,16 @@ export async function showFrame({ sdk, location, status, button, filters, groups
 				filter.setAttribute('aria-pressed', String(name === selected));
 			}
 			if (loaded) {
+				if (key === 'reply' && incompleteHistory) {
+					status.hidden = false;
+					status.textContent = 'История части чатов недоступна. Показаны подтверждённые заявки.';
+					return;
+				}
 				status.hidden = groups[key].list.childElementCount > 0;
-				status.textContent = key === 'open' ? 'Нет доступных открытых заявок.' : 'Нет доступных закрытых заявок.';
+				status.textContent = {
+					open: 'Нет доступных открытых заявок.', closed: 'Нет доступных закрытых заявок.',
+					reply: 'Нет заявок, которые требуют ответа.'
+				}[key];
 			}
 		}
 		for (const [key, { filter }] of Object.entries(groups)) filter.onclick = () => selectGroup(key);
@@ -82,19 +91,25 @@ export async function showFrame({ sdk, location, status, button, filters, groups
 				return;
 			}
 			const { items, next } = await response.json();
-			for (const { title, dialogId, group } of items) {
-				const { list } = groups[group];
-				const row = list.ownerDocument.createElement('button');
-				row.type = 'button';
-				row.textContent = title;
-				row.onclick = () => sdk.im.openMessenger(dialogId);
-				list.append(row);
+			for (const { title, dialogId, group, needsReply } of items) {
+				if (needsReply === null) incompleteHistory = true;
+				for (const key of needsReply ? [group, 'reply'] : [group]) {
+					const { list } = groups[key];
+					const row = list.ownerDocument.createElement('button');
+					row.type = 'button';
+					row.textContent = title;
+					row.onclick = () => sdk.im.openMessenger(dialogId);
+					list.append(row);
+				}
 			}
 			filters.hidden = false;
 			if (next && before && Number(next) >= Number(before)) throw new Error('Некорректная страница.');
 			before = next;
 		} while (before);
-		for (const { filter, list } of Object.values(groups)) filter.textContent += ` (${list.childElementCount})`;
+		for (const [key, { filter, list }] of Object.entries(groups)) {
+			const partial = key === 'reply' && incompleteHistory;
+			filter.textContent += ` (${list.childElementCount}${partial ? '+' : ''})`;
+		}
 		loaded = true;
 		selectGroup(selected);
 		return;
@@ -111,7 +126,7 @@ if (typeof window !== 'undefined' && window.parent !== window) {
 	script.onload = () => {
 		window.BX24.init(() => {
 			const groups = {};
-			for (const key of ['open', 'closed']) {
+			for (const key of ['open', 'closed', 'reply']) {
 				groups[key] = { filter: document.getElementById(key + '-filter'), list: document.getElementById(key + '-list') };
 			}
 			showFrame({ sdk: window.BX24, location: window.location, status, button: document.getElementById('action'),

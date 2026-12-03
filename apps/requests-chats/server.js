@@ -9,6 +9,8 @@ const script = readFileSync(new URL('./frame.js', import.meta.url));
 const framePaths = new Set(['/requests/install', '/requests/admin', '/requests/tab']);
 const pilotUserId = '1';
 const entityTypeId = 1388;
+const shiftUserId = 271;
+const shiftRobotId = 55;
 
 async function batch(client, commands) {
 	if (!Object.keys(commands).length) return {};
@@ -41,6 +43,56 @@ async function loadStageGroups(client, categoryId) {
 	return groups;
 }
 
+async function findAwaitingReply(client, rows) {
+	const commands = {};
+	for (const { group, dialogId } of rows) {
+		if (group === 'open') commands[dialogId] = 'im.dialog.get?DIALOG_ID=' + dialogId;
+	}
+	const dialogs = await batch(client, commands);
+	const awaiting = new Map();
+	const cursors = new Map();
+	for (const [dialogId, dialog] of Object.entries(dialogs)) {
+		const lastId = Number(dialog.last_message_id);
+		if (!Number.isSafeInteger(lastId) || lastId < 0) throw new Error('Некорректный ID последнего сообщения.');
+		// Без LAST_ID Битрикс может начать с первого непрочитанного сообщения.
+		if (lastId > 0) cursors.set(dialogId, lastId + 1);
+		else awaiting.set(dialogId, false);
+	}
+	while (cursors.size) {
+		const history = {};
+		for (const [dialogId, before] of cursors) {
+			history[dialogId] = `im.dialog.messages.get?DIALOG_ID=${dialogId}&LAST_ID=${before}&LIMIT=20`;
+		}
+		const pages = await batch(client, history);
+		for (const [dialogId, before] of cursors) {
+			if (!Object.hasOwn(pages, dialogId)) {
+				cursors.delete(dialogId);
+				continue;
+			}
+			const { messages } = pages[dialogId];
+			if (!messages.length) {
+				awaiting.set(dialogId, false);
+				cursors.delete(dialogId);
+				continue;
+			}
+			messages.sort((a, b) => Number(b.id) - Number(a.id));
+			const oldestId = Number(messages.at(-1).id);
+			if (!Number.isSafeInteger(oldestId) || oldestId <= 0 || Number(messages[0].id) >= before) {
+				throw new Error('Некорректная страница истории чата.');
+			}
+			const reply = messages.find(message => Number(message.author_id) > 0
+				&& Number(message.author_id) !== shiftRobotId && message.params?.IS_DELETED !== 'Y');
+			if (reply) {
+				awaiting.set(dialogId, Number(reply.author_id) === shiftUserId);
+				cursors.delete(dialogId);
+			} else {
+				cursors.set(dialogId, oldestId);
+			}
+		}
+	}
+	return awaiting;
+}
+
 async function listRequests(client, before) {
 	const { result: { items } } = await client.DoRequest('crm.item.list', {
 		entityTypeId, select: ['id', 'title', 'categoryId', 'stageId'], order: { id: 'DESC' },
@@ -67,6 +119,8 @@ async function listRequests(client, before) {
 		if (!group) throw new Error('В справочнике CRM не найдена группа стадии заявки.');
 		rows.push({ title: title?.trim() ? title : `Заявка №${id}`, dialogId, group });
 	}
+	const awaiting = await findAwaitingReply(client, rows);
+	for (const row of rows) row.needsReply = row.group === 'open' ? awaiting.get(row.dialogId) ?? null : false;
 	return { items: rows, next: items.length === 50 ? items.at(-1).id : null };
 }
 

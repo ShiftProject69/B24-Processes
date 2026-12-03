@@ -25,10 +25,10 @@ async function start(t, results) {
 
 function controls() {
 	const groups = {};
-	for (const [key, label] of [['open', 'Открытые'], ['closed', 'Закрытые']]) {
+	for (const [key, label] of [['open', 'Открытые'], ['closed', 'Закрытые'], ['reply', 'Требуют ответа']]) {
 		const rows = [];
 		groups[key] = { rows, filter: { textContent: label, setAttribute(name, value) { this[name] = value; } },
-			list: { hidden: key === 'closed', ownerDocument: { createElement: () => ({}) }, append: row => rows.push(row),
+			list: { hidden: key !== 'open', ownerDocument: { createElement: () => ({}) }, append: row => rows.push(row),
 				replaceChildren: () => { rows.length = 0; }, get childElementCount() { return rows.length; } } };
 	}
 	return { status: { hidden: false }, button: { hidden: true }, filters: { hidden: true }, groups };
@@ -36,6 +36,7 @@ function controls() {
 
 test('открытие строки №7 вызывает мессенджер после проверки OAuth и связи с чатом', async t => {
 	const title = 'closed: #7 SV2BQYTHN1 G.L.A.S. INTERNATIONAL SPÓŁKA Z OGRANICZONĄ ODPOWIEDZIALNOŚCIĄ TEST';
+	let conversation = [{ id: 8, author_id: 24 }, { id: 9, author_id: '271', text: '', params: { FILE_ID: [6] } }];
 	const { base, calls } = await start(t, {
 		profile: { result: { ID: '1' } },
 		'crm.item.list': ({ filter, order, entityTypeId, select }) => {
@@ -56,6 +57,21 @@ test('открытие строки №7 вызывает мессенджер �
 				: { result: [{ STATUS_ID: 'answered', SEMANTICS: null }] };
 		},
 		batch: ({ cmd }) => {
+			if (cmd.chat12779 && !cmd.chat13657) {
+				assert.deepEqual(Object.keys(cmd), ['chat12779']);
+				const command = cmd.chat12779;
+				if (command === 'im.dialog.get?DIALOG_ID=chat12779') {
+					return { result: { result: { chat12779: { last_message_id: 35, unread_id: 5 } }, result_error: [] } };
+				}
+				if (conversation === null) return { result: { result: {}, result_error: { chat12779: { error: 'ACCESS_ERROR' } } } };
+				let messages = conversation;
+				if (command === 'im.dialog.messages.get?DIALOG_ID=chat12779&LAST_ID=36&LIMIT=20') {
+					messages = Array.from({ length: 20 }, (_, i) => ({ id: 35 - i, author_id: i % 2 ? 55 : 0 }));
+				} else {
+					assert.equal(command, 'im.dialog.messages.get?DIALOG_ID=chat12779&LAST_ID=16&LIMIT=20');
+				}
+				return { result: { result: { chat12779: { messages } }, result_error: [] } };
+			}
 			if (cmd.item_57) return { result: { result: Object.fromEntries(Object.keys(cmd).map(k => [k, null])), result_error: [] } };
 			if (cmd.item_7) {
 				assert.equal(decodeURIComponent(cmd.item_7), 'im.chat.get?ENTITY_TYPE=CRM&ENTITY_ID=DYNAMIC_1388|7');
@@ -94,8 +110,28 @@ test('открытие строки №7 вызывает мессенджер �
 	assert.deepEqual(closed.rows.map(row => row.textContent), [title, 'Без префикса']);
 	closed.rows[0].onclick();
 	assert.deepEqual(opened, ['chat12779', 'chat13657']);
-	assert.equal(calls.length, 10);
+	assert.equal(calls.length, 13);
 	assert.ok(calls.every(({ url, params }) => url.startsWith(portalUrl + '/rest/') && params.auth === 'test-user-token'));
+	const { reply } = ui.groups;
+	reply.filter.onclick();
+	assert.equal(reply.filter.textContent, 'Требуют ответа (1)');
+	assert.equal(open.list.hidden, true);
+	assert.equal(reply.list.hidden, false);
+	assert.equal(reply.rows[0].textContent, open.rows[0].textContent);
+	reply.rows[0].onclick();
+	assert.equal(opened.at(-1), 'chat12779');
+
+	conversation.push({ id: 10, author_id: 24 });
+	for (const history of [conversation, [], null]) {
+		conversation = history;
+		const fresh = controls();
+		await showFrame({ ...fresh, location: tab, sdk, fetchItem: (path, opts) => fetch(base + path, opts) });
+		fresh.groups.reply.filter.onclick();
+		assert.equal(fresh.groups.open.rows.length, 1);
+		assert.equal(fresh.groups.reply.rows.length, 0);
+		assert.equal(fresh.groups.reply.filter.textContent, history ? 'Требуют ответа (0)' : 'Требуют ответа (0+)');
+		assert.match(fresh.status.textContent, history ? /Нет заявок/ : /недоступна/);
+	}
 });
 
 test('без OAuth и для другого пользователя сервер скрывает данные пилота', async t => {
