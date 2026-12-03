@@ -26,7 +26,7 @@ export async function registerTab(sdk, handler) {
 
 export async function showFrame({ sdk, location, status, button, filters, groups, fetchItem = fetch }) {
 	if (location.pathname === '/requests/install') {
-		status.textContent = 'Завершите установку, затем откройте доступ к приложению только для Yevgeny Koval.';
+		status.textContent = 'Завершите установку, затем откройте настройки приложения, чтобы включить вкладку Requests.';
 		button.textContent = 'Завершить установку';
 		button.onclick = () => sdk.installFinish();
 	} else if (location.pathname === '/requests/admin') {
@@ -35,7 +35,7 @@ export async function showFrame({ sdk, location, status, button, filters, groups
 			status.textContent = 'Настройка доступна администратору.';
 			return;
 		}
-		status.textContent = 'В настройках доступа к приложению выберите только Yevgeny Koval. Затем включите вкладку.';
+		status.textContent = 'Включите вкладку Requests в мессенджере. Доступ сотрудников задаётся в настройках приложения Битрикс24.';
 		button.textContent = 'Включить вкладку Requests';
 		button.onclick = async () => {
 			button.disabled = true;

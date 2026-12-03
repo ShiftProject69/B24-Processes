@@ -7,7 +7,6 @@ import { loadBitrixConfig } from '../../shared/config.js';
 const page = readFileSync(new URL('./frame.html', import.meta.url));
 const script = readFileSync(new URL('./frame.js', import.meta.url));
 const framePaths = new Set(['/requests/install', '/requests/admin', '/requests/tab']);
-const pilotUserId = '1';
 const entityTypeId = 1388;
 const shiftUserId = 271;
 const shiftRobotId = 55;
@@ -93,7 +92,7 @@ async function findAwaitingReply(client, rows) {
 	return awaiting;
 }
 
-async function listRequests(client, before) {
+async function listRequests(client, userId, before) {
 	const { result: { items } } = await client.DoRequest('crm.item.list', {
 		entityTypeId, select: ['id', 'title', 'categoryId', 'stageId'], order: { id: 'DESC' },
 		filter: before ? { '<id': Number(before) } : {}, start: -1
@@ -113,7 +112,7 @@ async function listRequests(client, before) {
 	const categories = new Map();
 	for (const { id, title, categoryId, stageId } of items) {
 		const dialogId = 'chat' + chats['item_' + id]?.ID;
-		if (!members[dialogId]?.some(member => String(member) === pilotUserId)) continue;
+		if (!members[dialogId]?.some(member => String(member) === userId)) continue;
 		if (!categories.has(categoryId)) categories.set(categoryId, await loadStageGroups(client, categoryId));
 		const group = categories.get(categoryId).get(stageId);
 		if (!group) throw new Error('В справочнике CRM не найдена группа стадии заявки.');
@@ -154,8 +153,9 @@ export function createRequestsServer({ portalUrl, fetchClient = fetch }) {
 		const client = new BitrixClient({ portalUrl: portal.origin, accessToken: token, fetchClient });
 		try {
 			const profile = await client.DoRequest('profile');
-			if (String(profile.result?.ID) !== pilotUserId) return send(403, 'text/plain', 'Доступ закрыт.');
-			return send(200, 'application/json', JSON.stringify(await listRequests(client, before)));
+			const userId = String(profile.result?.ID ?? '');
+			if (!/^[1-9]\d*$/.test(userId)) return send(403, 'text/plain', 'Доступ закрыт.');
+			return send(200, 'application/json', JSON.stringify(await listRequests(client, userId, before)));
 		} catch (error) {
 			if (error.code === 'insufficient_scope') return send(403, 'text/plain', 'Проверьте права локального приложения: CRM и «Чат и уведомления».');
 			if (error.status === 401) return send(401, 'text/plain', 'Проверьте авторизацию и права приложения в Битрикс24.');

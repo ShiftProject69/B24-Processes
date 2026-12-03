@@ -38,14 +38,15 @@ test('открытие строки №7 вызывает мессенджер �
 	const title = 'closed: #7 SV2BQYTHN1 G.L.A.S. INTERNATIONAL SPÓŁKA Z OGRANICZONĄ ODPOWIEDZIALNOŚCIĄ TEST';
 	let conversation = [{ id: 8, author_id: 24 }, { id: 9, author_id: '271', text: '', params: { FILE_ID: [6] } }];
 	const { base, calls } = await start(t, {
-		profile: { result: { ID: '1' } },
+		profile: ({ auth }) => ({ result: { ID: auth === 'second-employee' ? 13 : '1' } }),
 		'crm.item.list': ({ filter, order, entityTypeId, select }) => {
 			assert.deepEqual(order, { id: 'DESC' });
 			assert.deepEqual(select, ['id', 'title', 'categoryId', 'stageId']);
 			assert.equal(entityTypeId, 1388);
 			const items = filter['<id'] === 8 ? [
 				{ id: 7, title, categoryId: 509, stageId: 'won' }, { id: 6, title: 'Нет чата' }, { id: 5, title: 'Нет доступа' },
-				{ id: 4, title: 'Нет среди участников' }, { id: 3, title: 'closed: <новое название>', categoryId: 509, stageId: 'answered' },
+				{ id: 4, title: 'Заявка второго сотрудника', categoryId: 509, stageId: 'won' },
+				{ id: 3, title: 'closed: <новое название>', categoryId: 509, stageId: 'answered' },
 				{ id: 2, title: 'Без префикса', categoryId: 510, stageId: 'answered' }
 			] : Array.from({ length: 50 }, (_, i) => ({ id: 57 - i, title: 'Нет чата' }));
 			return { result: { items } };
@@ -121,6 +122,15 @@ test('открытие строки №7 вызывает мессенджер �
 	reply.rows[0].onclick();
 	assert.equal(opened.at(-1), 'chat12779');
 
+	const other = controls();
+	const firstCall = calls.length;
+	await showFrame({ ...other, location: tab, sdk: { ...sdk, getAuth: () => ({ access_token: 'second-employee' }) },
+		fetchItem: (path, opts) => fetch(base + path + (path.includes('?') ? '&' : '?') + 'userId=1', opts) });
+	assert.ok(calls.slice(firstCall).every(({ params }) => params.auth === 'second-employee'));
+	assert.deepEqual(other.groups.closed.rows.map(row => row.textContent), [title, 'Заявка второго сотрудника']);
+	assert.deepEqual(Object.values(other.groups).map(({ filter }) => filter.textContent),
+		['Открытые (0)', 'Закрытые (2)', 'Требуют ответа (0)']);
+
 	conversation.push({ id: 10, author_id: 24 });
 	for (const history of [conversation, [], null]) {
 		conversation = history;
@@ -134,8 +144,8 @@ test('открытие строки №7 вызывает мессенджер �
 	}
 });
 
-test('без OAuth и для другого пользователя сервер скрывает данные пилота', async t => {
-	const { base, calls } = await start(t, { profile: { result: { ID: '55', ADMIN: true } } });
+test('без OAuth или подтверждённого ID сервер не запрашивает заявки', async t => {
+	const { base, calls } = await start(t, { profile: { result: {} } });
 	const path = base + '/requests/items?userId=1&DOMAIN=another.example';
 	for (const [headers, expected] of [[{}, 401], [{ Authorization: 'Bearer another-user' }, 403]]) {
 		const response = await fetch(path, { method: 'POST', headers });
