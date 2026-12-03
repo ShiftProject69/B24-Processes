@@ -12,12 +12,13 @@
 		button { font: inherit; color: inherit; cursor: pointer; background: #fff; border: 1px solid #cbd4da; border-radius: 6px; padding: 9px 16px; }
 		button:hover { background: #eff8fc; }
 		button:focus-visible { outline: 2px solid #0074a6; outline-offset: 3px; }
-		button[data-chat] { width: 100%; text-align: left; border: 0; border-bottom: 1px solid #e3e8ec; border-radius: 0; padding: 14px 8px; }
-		button[data-chat]::after { content: '›'; float: right; color: #59717e; }
+		#requests button { display: flex; justify-content: space-between; gap: 1em; width: 100%; text-align: left; overflow-wrap: anywhere; border: 0; border-bottom: 1px solid #e3e8ec; border-radius: 0; padding: 14px 8px; }
+		#requests button::after { content: '›'; color: #59717e; }
 	</style>
 	<script type="module" src="/requests/frame.js"></script>
 </head>
 <body><main>
+	<div id="requests"></div>
 	<p id="status" role="status">Откройте приложение в Битрикс24.</p>
 	<button id="action" type="button" hidden></button>
 </main></body>

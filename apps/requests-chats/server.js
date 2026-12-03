@@ -7,7 +7,48 @@ import { loadBitrixConfig } from '../../shared/config.js';
 const page = readFileSync(new URL('./frame.html', import.meta.url));
 const script = readFileSync(new URL('./frame.js', import.meta.url));
 const framePaths = new Set(['/requests/install', '/requests/admin', '/requests/tab']);
-const pilot = { userId: '1', itemId: 7, entityTypeId: 1388, chatId: 13657 };
+const pilotUserId = '1';
+const entityTypeId = 1388;
+
+async function batch(client, commands) {
+	if (!Object.keys(commands).length) return {};
+	const { result } = await client.DoRequest('batch', { halt: 0, cmd: commands });
+	for (const { error } of Object.values(result.result_error)) {
+		if (error !== 'ACCESS_ERROR') throw Object.assign(new Error('Ошибка запроса к Битрикс24'), { code: error });
+	}
+	for (const key of Object.keys(commands)) {
+		if (!Object.hasOwn(result.result, key) && !Object.hasOwn(result.result_error, key)) {
+			throw new Error('Неполный ответ Битрикс24');
+		}
+	}
+	return result.result;
+}
+
+async function listRequests(client, before) {
+	const { result: { items } } = await client.DoRequest('crm.item.list', {
+		entityTypeId, select: ['id', 'title'], order: { id: 'DESC' },
+		filter: before ? { '<id': Number(before) } : {}, start: -1
+	});
+	const lookups = {};
+	for (const { id } of items) {
+		const params = new URLSearchParams({ ENTITY_TYPE: 'CRM', ENTITY_ID: `DYNAMIC_${entityTypeId}|${id}` });
+		lookups['item_' + id] = 'im.chat.get?' + params;
+	}
+	const chats = await batch(client, lookups);
+	const membership = {};
+	for (const chat of Object.values(chats)) {
+		if (chat?.ID) membership['chat' + chat.ID] = 'im.chat.user.list?CHAT_ID=' + encodeURIComponent(chat.ID);
+	}
+	const members = await batch(client, membership);
+	const rows = [];
+	for (const { id, title } of items) {
+		const dialogId = 'chat' + chats['item_' + id]?.ID;
+		if (members[dialogId]?.some(member => String(member) === pilotUserId)) {
+			rows.push({ title: title?.trim() ? title : `Заявка №${id}`, dialogId });
+		}
+	}
+	return { items: rows, next: items.length === 50 ? items.at(-1).id : null };
+}
 
 export function createRequestsServer({ portalUrl, fetchClient = fetch }) {
 	const portal = new URL(portalUrl);
@@ -29,23 +70,20 @@ export function createRequestsServer({ portalUrl, fetchClient = fetch }) {
 			return send(200, 'text/html', page);
 		}
 		if (path === '/requests/frame.js' && req.method === 'GET') return send(200, 'text/javascript', script);
-		if (path !== '/requests/item') return send(404, 'text/plain', 'Страница не найдена.');
+		if (path !== '/requests/items') return send(404, 'text/plain', 'Страница не найдена.');
 		if (req.method !== 'POST') return send(405, 'text/plain', 'Требуется POST.');
 
+		const before = new URL(req.url, 'http://localhost').searchParams.get('before');
+		if (before !== null && !/^[1-9]\d{0,14}$/.test(before)) return send(400, 'text/plain', 'Некорректная страница.');
 		const token = /^Bearer ([^\s]+)$/i.exec(req.headers.authorization ?? '')?.[1];
 		if (!token) return send(401, 'text/plain', 'Откройте вкладку в Битрикс24.');
 		const client = new BitrixClient({ portalUrl: portal.origin, accessToken: token, fetchClient });
 		try {
 			const profile = await client.DoRequest('profile');
-			if (String(profile.result?.ID) !== pilot.userId) return send(403, 'text/plain', 'Доступ закрыт.');
-			const chat = await client.DoRequest('im.chat.get', {
-				ENTITY_TYPE: 'CRM', ENTITY_ID: `DYNAMIC_${pilot.entityTypeId}|${pilot.itemId}`
-			});
-			if (Number(chat.result?.ID) !== pilot.chatId) return send(409, 'text/plain', 'Привязка чата заявки изменилась.');
-			const dialogId = `chat${pilot.chatId}`;
-			await client.DoRequest('im.dialog.get', { DIALOG_ID: dialogId });
-			return send(200, 'application/json', JSON.stringify({ title: `Заявка №${pilot.itemId}`, dialogId }));
+			if (String(profile.result?.ID) !== pilotUserId) return send(403, 'text/plain', 'Доступ закрыт.');
+			return send(200, 'application/json', JSON.stringify(await listRequests(client, before)));
 		} catch (error) {
+			if (error.code === 'insufficient_scope') return send(403, 'text/plain', 'Проверьте права локального приложения: CRM и «Чат и уведомления».');
 			if (error.status === 401) return send(401, 'text/plain', 'Проверьте авторизацию и права приложения в Битрикс24.');
 			if (error.status === 403 || error.code === 'ACCESS_ERROR') return send(403, 'text/plain', 'Доступ закрыт.');
 			return send(502, 'text/plain', 'Не удалось получить данные из Битрикс24. Откройте вкладку повторно.');

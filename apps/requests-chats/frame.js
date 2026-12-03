@@ -24,7 +24,7 @@ export async function registerTab(sdk, handler) {
 	}
 }
 
-export async function showFrame({ sdk, location, status, button, fetchItem = fetch }) {
+export async function showFrame({ sdk, location, status, button, list, fetchItem = fetch }) {
 	if (location.pathname === '/requests/install') {
 		status.textContent = 'Завершите установку, затем откройте доступ к приложению только для Yevgeny Koval.';
 		button.textContent = 'Завершить установку';
@@ -50,21 +50,34 @@ export async function showFrame({ sdk, location, status, button, fetchItem = fet
 			}
 		};
 	} else {
-		const token = sdk.getAuth()?.access_token;
-		if (!token) throw new Error('Откройте вкладку повторно для авторизации.');
-		const response = await fetchItem('/requests/item', {
-			method: 'POST', credentials: 'omit', headers: { Authorization: 'Bearer ' + token }
-		});
-		if (!response.ok) {
-			status.textContent = [401, 403, 409].includes(response.status)
-				? await response.text() : 'Не удалось загрузить заявку. Откройте вкладку повторно.';
-			return;
-		}
-		const item = await response.json();
-		button.textContent = item.title;
-		button.dataset.chat = '';
-		button.onclick = () => sdk.im.openMessenger(item.dialogId);
-		status.hidden = true;
+		let before;
+		do {
+			const token = sdk.getAuth()?.access_token;
+			if (!token) throw new Error('Откройте вкладку повторно для авторизации.');
+			const path = '/requests/items' + (before ? '?before=' + encodeURIComponent(before) : '');
+			const response = await fetchItem(path, {
+				method: 'POST', credentials: 'omit', headers: { Authorization: 'Bearer ' + token }
+			});
+			if (!response.ok) {
+				if ([401, 403].includes(response.status)) list.replaceChildren();
+				status.textContent = [401, 403].includes(response.status)
+					? await response.text() : 'Не удалось загрузить весь список. Откройте вкладку повторно.';
+				return;
+			}
+			const { items, next } = await response.json();
+			for (const { title, dialogId } of items) {
+				const row = list.ownerDocument.createElement('button');
+				row.type = 'button';
+				row.textContent = title;
+				row.onclick = () => sdk.im.openMessenger(dialogId);
+				list.append(row);
+			}
+			if (next && before && Number(next) >= Number(before)) throw new Error('Некорректная страница.');
+			before = next;
+		} while (before);
+		status.hidden = list.childElementCount > 0;
+		if (!status.hidden) status.textContent = 'Нет доступных заявок с чатами, в которых вы участвуете.';
+		return;
 	}
 	button.hidden = false;
 }
@@ -77,7 +90,7 @@ if (typeof window !== 'undefined' && window.parent !== window) {
 	script.onerror = () => { status.textContent = 'Не удалось загрузить библиотеку Битрикс24.'; };
 	script.onload = () => {
 		window.BX24.init(() => {
-			showFrame({ sdk: window.BX24, location: window.location, status, button: document.getElementById('action') })
+			showFrame({ sdk: window.BX24, location: window.location, status, button: document.getElementById('action'), list: document.getElementById('requests') })
 				.catch(() => { status.textContent = 'Не удалось открыть приложение. Проверьте доступ и откройте его повторно.'; });
 		});
 	};
