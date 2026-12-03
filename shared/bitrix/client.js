@@ -3,19 +3,22 @@ export default class BitrixClient {
 		portalUrl,
 		userId,
 		token,
+		accessToken,
 		fetchClient = fetch
 	}) {
-		if (!portalUrl || !userId || !token) {
+		if (!portalUrl || (!accessToken && (!userId || !token))) {
 			throw new Error('Bitrix portalUrl, userId and token are required');
 		}
 
 		this.PortalUrl = portalUrl.replace(/\/+$/, '');
 		this.UserId = userId;
 		this.Token = token;
+		this.AccessToken = accessToken;
 		this.FetchClient = fetchClient;
 	}
 
 	GetMethodUrl(sMethod) {
+		if (this.AccessToken) return `${this.PortalUrl}/rest/${sMethod}`;
 		return `${this.PortalUrl}/rest/${this.UserId}/${this.Token}/${sMethod}`;
 	}
 
@@ -26,7 +29,8 @@ export default class BitrixClient {
 			headers: {
 				'Content-Type': 'application/json'
 			},
-			body: JSON.stringify(oPayload)
+			...(this.AccessToken && { redirect: 'error' }),
+			body: JSON.stringify(this.AccessToken ? { ...oPayload, auth: this.AccessToken } : oPayload)
 		});
 
 		const oData = await oResponse.json();

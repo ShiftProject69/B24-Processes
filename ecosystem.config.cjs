@@ -30,6 +30,10 @@ module.exports = {
 		{
 			name: 'ads-idoc', script: 'apps/ads-idoc/server.js', cwd: __dirname,
 			out_file: '/dev/null', error_file: '/dev/null', instances: 1, exec_mode: 'fork'
+		},
+		{
+			name: 'requests-chats', script: 'apps/requests-chats/server.js', cwd: __dirname,
+			out_file: '/dev/null', error_file: '/dev/null', instances: 1, exec_mode: 'fork'
 		}
 	]
 };

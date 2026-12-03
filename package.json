@@ -9,7 +9,8 @@
     "start:fakturownia-sync": "node apps/fakturownia-sync/index.js",
     "preview:ads-idoc": "node apps/ads-idoc/preview.js",
     "evaluate:ads-idoc": "node apps/ads-idoc/evaluate.js",
-    "start:ads-idoc": "node apps/ads-idoc/server.js"
+    "start:ads-idoc": "node apps/ads-idoc/server.js",
+    "start:requests-chats": "node apps/requests-chats/server.js"
   },
   "dependencies": {
     "dotenv": "^16.3.1",
