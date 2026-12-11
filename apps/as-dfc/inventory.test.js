@@ -1,3 +1,4 @@
+import { gunzipSync } from 'node:zlib';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
@@ -31,4 +32,44 @@ test('несовпадение CRC у вложенного файла откло
 	const central = damaged.indexOf(Buffer.from([0x50, 0x4b, 0x01, 0x02]));
 	damaged[central + 16] ^= 1;
 	await assert.rejects(buildInventory([{ ...archive, data: damaged }]), /Ошибка CRC/);
+});
+
+for (const ext of ['rar', '7z']) {
+	test('распаковка ' + ext + ' в памяти по сигнатуре', async () => {
+		const data = await readFile(new URL('./fixtures/sample.' + ext, import.meta.url));
+		const name = 'incoming.bin';
+		const [row] = await buildInventory([{ id: 1, name, data }]);
+		assert.equal(row.path, '0001/incoming.bin/folder/report.txt');
+		assert.equal(row.size, 4);
+		assert.equal(row.sha256, sha('DFC\n'));
+		await assert.rejects(buildInventory([{ id: 1, name, data }], { maxBytes: data.length + 3 }), /байт/);
+		await assert.rejects(buildInventory([{ id: 1, name, data: data.subarray(0, 14) }]), /incoming.bin/);
+	});
+}
+
+for (const ext of ['tar', 'tar.gz', 'tar.bz2', 'tar.xz']) {
+	test('архив ' + ext + ': вложенный 7z, Unicode, общие лимиты описи', async () => {
+		const plain = ext === 'tar';
+		const data = await readFile(new URL('./fixtures/nested.' + (plain ? 'tar.gz' : ext), import.meta.url));
+		const file = { id: 24, name: 'docs.' + ext, data: plain ? gunzipSync(data) : data };
+		const rows = await buildInventory([file]);
+		const prefix = '0001/' + file.name + '/';
+		assert.deepEqual(rows.map(row => [row.path, row.sha256]), [
+			[prefix + 'Доходы/inner.7z/folder/report.txt', sha('DFC\n')],
+			[prefix + 'Расходы/report.txt', sha('DFC\n')]
+		]);
+		await assert.rejects(buildInventory([file], { maxDepth: 1 }), /глубин/i);
+		await assert.rejects(buildInventory([file], { maxEntries: 2 }), /записей/);
+	});
+}
+
+test('TAR.GZ с неверной контрольной суммой блокирует опись', async () => {
+	const data = await readFile(new URL('./fixtures/nested.tar.gz', import.meta.url));
+	data[data.length - 8] ^= 1;
+	await assert.rejects(buildInventory([{ id: 25, name: 'bad.tgz', data }]), /bad.tgz/);
+});
+
+test('запароленное вложение останавливает комплект с именем архива', async () => {
+	const data = await readFile(new URL('./fixtures/locked.zip', import.meta.url));
+	await assert.rejects(buildInventory([{ id: 26, name: 'locked.zip', data }]), /locked.zip.*Зашифрованная/);
 });

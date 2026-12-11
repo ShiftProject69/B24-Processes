@@ -61,3 +61,14 @@ test('большой документ проходит целиком после
 	await assert.rejects(buildZipParts([{ ...file, data: randomBytes(2000) }], 300), /0001\/doc.txt/);
 	assert.deepEqual((await buildZipParts([])).parts, []);
 });
+
+test('RAR и сжатый TAR со вложенным 7z передают все позиции в самостоятельный ZIP', async () => {
+	const input = await Promise.all(['sample.rar', 'nested.tar.gz'].map(async (name, i) => ({
+		id: i + 1, name, data: await readFile(new URL('./fixtures/' + name, import.meta.url))
+	})));
+	const { parts, inventory } = await buildZipParts(input);
+	assert.equal(parts.length, 1);
+	const output = await readPart(parts[0].data);
+	assert.equal(output.length, 3);
+	assert.deepEqual(output, inventory.map(({ path, size, sha256 }) => ({ path, size, sha256 })));
+});

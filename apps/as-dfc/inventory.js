@@ -1,8 +1,11 @@
 import { createHash } from 'node:crypto';
-import { crc32 } from 'node:zlib';
+import { crc32, gunzip } from 'node:zlib';
+import { promisify } from 'node:util';
+import { isAdditionalArchive, readAdditionalArchive } from './archive-reader.js';
 import yauzl from 'yauzl';
 
 export const inventoryByteLimit = 256 * 1024 * 1024;
+const decompressGzip = promisify(gunzip);
 const defaults = { maxDepth: 8, maxEntries: 10000, maxBytes: inventoryByteLimit };
 
 function checkName(path) {
@@ -69,8 +72,30 @@ export async function buildInventory(attachments, options = {}) {
 			} finally {
 				zip?.close();
 			}
-		} else if (/\.(rar|7z|tar|gz|bz2|xz|tgz)$/i.test(path)) {
-			throw new Error('Неподдерживаемый тип архива: ' + path);
+		} else if (isAdditionalArchive(data, path)) {
+			if (depth >= maxDepth) throw new Error('Превышена глубина архива: ' + path);
+			try {
+				// libarchive can accept a bad gzip trailer. zlib verifies CRC and bounds the output.
+				if (data[0] === 0x1f && data[1] === 0x8b) {
+					if (bytes >= maxBytes) throw new Error('Превышен лимит байтов');
+					data = await decompressGzip(data, { maxOutputLength: maxBytes - bytes });
+					charge(data.length, path);
+				}
+				await readAdditionalArchive(data, async (name, directory, size, read) => {
+					if (++count > maxEntries) throw new Error('Превышен лимит записей');
+					const relative = name.replace(/^(?:\.\/)+/, '').replace(/\/$/, '');
+					if (directory && (name === '.' || /^(?:\.\/)+$/.test(name))) return;
+					checkName(relative);
+					if (directory) return;
+					const child = path + '/' + relative;
+					charge(size, child);
+					if (relative.split('/').includes('__MACOSX') || /(^|\/)\.DS_Store$/.test(relative)) return;
+					await visit(await read(), child, sourceId, depth + 1);
+				});
+				return;
+			} catch (error) {
+				throw new Error(path + ': ' + error.message, { cause: error });
+			}
 		}
 		if (paths.has(path)) throw new Error('Повторяющийся полный путь: ' + path);
 		paths.add(path);
