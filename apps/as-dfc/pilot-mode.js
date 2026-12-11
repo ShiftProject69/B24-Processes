@@ -4,7 +4,8 @@ import { openAIPilot } from './openai-pilot.js';
 
 export async function pilotOptions(env) {
 	const write = env.AS_DFC_WRITE === 'true';
-	const mode = env.AS_DFC_CLASSIFICATION || 'off';
+	const defaultMode = write && env.AS_DFC_OPENAI_API_KEY?.trim() ? 'openai' : 'off';
+	const mode = env.AS_DFC_CLASSIFICATION || defaultMode;
 	if (mode === 'off') return { write };
 	if (mode === 'openai' && write) return openAIPilot(env);
 	if (mode !== 'fixture' || !write) {

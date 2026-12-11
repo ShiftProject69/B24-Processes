@@ -16,3 +16,10 @@ test('серверный пилот требует запись и отдель�
 		{ type: 'input_text' }, { type: 'input_file', file_data: 'data:application/pdf;base64,YQ==' }
 	] }] }), /тестовый комплект/);
 });
+
+test('три серверные настройки включают OpenAI, явный off сохраняет файловый режим', async () => {
+	const env = { AS_DFC_WRITE: 'true', AS_DFC_OPENAI_API_KEY: 'test', AS_DFC_WEBHOOK_SECRET: 'hook' };
+	assert.equal((await pilotOptions(env)).classification.model, 'gpt-5.4-mini');
+	assert.deepEqual(await pilotOptions({ ...env, AS_DFC_CLASSIFICATION: 'off' }), { write: true });
+	assert.deepEqual(await pilotOptions({ ...env, AS_DFC_WRITE: 'false' }), { write: false });
+});
