@@ -75,7 +75,7 @@ async function classifyDocument(prepared, file, model, createResponse) {
 	if (text) {
 		if (!prepared.text.trim()) throw new ReviewRequired('В файле отсутствует читаемый текст');
 		content = [
-			{ type: 'input_text', text: 'Расчётные страницы текста в порядке следования, нумерация с 1. Далее передан JSON-массив строк, одна строка на страницу.' },
+			{ type: 'input_text', text: 'Расчётные страницы текста в порядке следования, нумерация с 1. Далее передан JSON-массив строк, одна строка на страницу. В таблицах и XML в квадратных скобках может стоять контекст значения: координаты ячейки или путь XML с атрибутами. Он помогает отличить выписку, в том числе CAMT.053 или MT940, от фактуры. Язык определяй по содержимому документа.' },
 			{ type: 'input_text', text: JSON.stringify(prepared.textPages) }
 		];
 	} else if (prepared.kind === 'images') {

@@ -2,6 +2,7 @@ import { extname } from 'node:path';
 import { buffer } from 'node:stream/consumers';
 import { crc32 } from 'node:zlib';
 import { imageFormat, prepareImages } from './images.js';
+import { tableValues, xmlValues } from './bank-files.js';
 import ExcelJS from 'exceljs';
 import SSF from 'ssf';
 import { SaxesParser } from 'saxes';
@@ -9,9 +10,9 @@ import yauzl from 'yauzl';
 import { countPdfPages } from '../../shared/pdf/pages.js';
 import { inventoryByteLimit } from './inventory.js';
 
-function decodeText(data) {
+function decodeText(data, fallback = 'utf-8') {
 	const encoding = data[0] === 0xff && data[1] === 0xfe ? 'utf-16le' :
-		data[0] === 0xfe && data[1] === 0xff ? 'utf-16be' : 'utf-8';
+		data[0] === 0xfe && data[1] === 0xff ? 'utf-16be' : fallback;
 	return new TextDecoder(encoding, { fatal: true }).decode(data);
 }
 
@@ -19,10 +20,16 @@ function textResult(blocks) {
 	let characters = 0;
 	const textPages = [];
 	let page = '';
+	const plain = [];
 	for (const block of blocks) {
-		if (!block) continue;
-		if (page) page += '\n'; // Formatting between extracted blocks carries no tariff weight.
-		for (const character of block) {
+		const value = typeof block === 'string' ? block : block.value;
+		plain.push(value);
+		if (!value) continue;
+		const label = block.context ? '[' + block.context + '] ' : '';
+		if (page) page += '\n';
+		page += label;
+		for (const character of value) {
+			if (!page) page = label;
 			page += character;
 			if (++characters % 1125 === 0) {
 				textPages.push(page);
@@ -31,7 +38,7 @@ function textResult(blocks) {
 		}
 	}
 	if (page) textPages.push(page);
-	return { kind: 'text', text: blocks.join('\n'), textPages, originalPages: null, characters,
+	return { kind: 'text', text: plain.join('\n'), textPages, originalPages: null, characters,
 		calculatedPages: textPages.length };
 }
 
@@ -138,6 +145,14 @@ export async function prepareDocument(path, data) {
 	if (image) return prepareImages(data, image);
 	const ext = extname(path).toLowerCase();
 	if (ext === '.docx' || ext === '.xlsx') return prepareOffice(data, ext);
-	if (ext === '.txt') return textResult([decodeText(data)]);
+	if (ext === '.csv' || ext === '.tsv') return textResult(await tableValues(decodeText(data), ext));
+	if (ext === '.xml') {
+		const header = data.subarray(0, 256).toString('latin1');
+		let encoding = /^<\?xml\s+[^?]*?encoding=["']([^"']+)["']/i.exec(header)?.[1];
+		if (header.startsWith('<\0')) encoding = 'utf-16le';
+		if (header.startsWith('\0<')) encoding = 'utf-16be';
+		return textResult(xmlValues(decodeText(data, encoding), xmlParser()));
+	}
+	if (['.txt', '.mt940', '.sta', '.940'].includes(ext)) return textResult([decodeText(data)]);
 	throw new Error('Не поддерживается подготовка файла ' + path);
 }

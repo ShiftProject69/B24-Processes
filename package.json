@@ -17,6 +17,7 @@
     "start:requests-chats": "node apps/requests-chats/server.js"
   },
   "dependencies": {
+    "@fast-csv/parse": "4.3.6",
     "dotenv": "^16.3.1",
     "exceljs": "^4.4.0",
     "heic-decode": "^2.1.0",
