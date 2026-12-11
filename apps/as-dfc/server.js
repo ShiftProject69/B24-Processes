@@ -4,6 +4,7 @@ import { createProcessingQueue } from './processing-queue.js';
 import { startPolling } from './queue.js';
 import { webhookServer } from './webhook.js';
 
+import { verifySchema } from './schema.js';
 import { pilotOptions } from './pilot-mode.js';
 
 const config = loadBitrixConfig();
@@ -12,9 +13,11 @@ const options = await pilotOptions(process.env);
 const fetchClient = options.classification && options.classification.model !== 'fixture'
 	? (url, init) => fetch(url, { ...init, redirect: 'error', signal: AbortSignal.timeout(240_000) })
 	: fetch;
+const client = new BitrixClient({ ...config, fetchClient });
+await verifySchema(client);
 const queue = createProcessingQueue({
 	fetchClient,
-	client: new BitrixClient({ ...config, fetchClient }),
+	client,
 	portalUrl: config.portalUrl,
 	...options
 });

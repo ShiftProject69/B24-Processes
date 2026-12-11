@@ -1,5 +1,5 @@
-const stageId = 'DT1134_395:NEW';
-const statusField = 'ufCrm233ShiftIntakeState';
+export const stageId = 'DT1134_395:NEW';
+export const statusField = 'ufCrm233ShiftIntakeState';
 const select = ['id', 'categoryId', 'stageId', statusField];
 
 export function isReady(item) {
