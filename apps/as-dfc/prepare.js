@@ -1,6 +1,7 @@
 import { extname } from 'node:path';
 import { buffer } from 'node:stream/consumers';
 import { crc32 } from 'node:zlib';
+import { imageFormat, prepareImages } from './images.js';
 import ExcelJS from 'exceljs';
 import SSF from 'ssf';
 import { SaxesParser } from 'saxes';
@@ -133,6 +134,8 @@ export async function prepareDocument(path, data) {
 	if (data.subarray(0, 5).toString() === '%PDF-') {
 		return { kind: 'pdf', originalPages: countPdfPages(data), data };
 	}
+	const image = imageFormat(data);
+	if (image) return prepareImages(data, image);
 	const ext = extname(path).toLowerCase();
 	if (ext === '.docx' || ext === '.xlsx') return prepareOffice(data, ext);
 	if (ext === '.txt') return textResult([decodeText(data)]);

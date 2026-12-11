@@ -14,8 +14,11 @@ export function openAIPilot(env, fetchClient = fetch) {
 				const text = content[1]?.type === 'input_text' && typeof content[1].text === 'string' && content[1].text.trim().length > 0;
 				const pdf = content[1]?.type === 'input_file' && typeof data === 'string' &&
 					data.startsWith(prefix) && data.length > prefix.length;
-				if (request.store !== false || request.input.length !== 1 || content.length !== 2 ||
-					content[0].type !== 'input_text' || (!text && !pdf)) {
+				const images = content.length > 1 && content.slice(1).every(part => part.type === 'input_image' &&
+					typeof part.image_url === 'string' && /^data:image\/(png|jpeg);base64,[A-Za-z0-9+/]/.test(part.image_url) &&
+					!('file_id' in part));
+				if (request.store !== false || request.input.length !== 1 ||
+					content[0].type !== 'input_text' || !(images || (content.length === 2 && (text || pdf)))) {
 					throw new Error('Некорректный файловый запрос AS:DFC.');
 				}
 				const response = await fetchClient('https://api.openai.com/v1/responses', {

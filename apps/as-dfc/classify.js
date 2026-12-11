@@ -78,6 +78,13 @@ async function classifyDocument(prepared, file, model, createResponse) {
 			{ type: 'input_text', text: 'Расчётные страницы текста в порядке следования, нумерация с 1. Далее передан JSON-массив строк, одна строка на страницу.' },
 			{ type: 'input_text', text: JSON.stringify(prepared.textPages) }
 		];
+	} else if (prepared.kind === 'images') {
+		content = [
+			{ type: 'input_text', text: 'Исходных страниц: ' + prepared.originalPages + '. Каждое следующее изображение — одна страница, нумерация с 1 в порядке передачи.' },
+			...prepared.images.map(({ bytes, mime }) => ({
+				type: 'input_image', detail: 'high', image_url: 'data:' + mime + ';base64,' + bytes.toString('base64')
+			}))
+		];
 	} else {
 		const data = prepared.data;
 		if (data.length >= 50_000_000) throw new ReviewRequired('PDF требует анализа диапазонами страниц');
@@ -94,7 +101,7 @@ async function classifyDocument(prepared, file, model, createResponse) {
 			'Для первых трёх видов укажи валюту выставления кодом ISO 4217 (при VAT в PLN для счёта в EUR верни EUR), для остальных currency=null. Неизвестная валюта или неоднозначность требует проверки.',
 			text
 				? 'Укажи номера предоставленных расчётных страниц для каждого логического документа. Одна страница может принадлежать нескольким документам. Внутри одного документа перечисли её один раз. Охвати все страницы. Для каждой укажи язык pl или other.'
-				: 'Для каждого документа укажи номера страниц PDF от 1 и язык каждой. Перечисли все страницы ровно один раз.',
+				: 'Для каждого документа укажи номера исходных страниц от 1 и язык каждой. Перечисли все страницы ровно один раз.',
 			'Полный перевод польского текста тарифицируется как pl. При частичном переводе выбери наиболее вероятный язык. При нечитаемом содержимом или неразличимых границах верни причину в issues. При ясной классификации issues пуст.',
 			'Не вычисляй тариф и не возвращай персональные данные.'
 		].join(' '),
@@ -117,6 +124,7 @@ async function classifyDocument(prepared, file, model, createResponse) {
 function classificationRun({ model, createResponse }) {
 	if (!model || typeof createResponse !== 'function') throw new Error('Требуются модель и клиент классификации');
 	const files = [];
+	let includesImages = false;
 	async function onDocument(row, data) {
 		const file = { ...row, originalPages: null, documents: [], units: null, issues: [] };
 		files.push(file);
@@ -128,6 +136,7 @@ function classificationRun({ model, createResponse }) {
 				throw new ReviewRequired(error.message);
 			}
 			file.originalPages = prepared.originalPages;
+			if (prepared.kind === 'images') includesImages = true;
 			if (prepared.kind === 'text') {
 				file.characters = prepared.characters;
 				file.calculatedPages = prepared.calculatedPages;
@@ -140,7 +149,7 @@ function classificationRun({ model, createResponse }) {
 	}
 	function result() {
 		if (!files.length) throw new Error('Пустая опись');
-		return { files, originalPages: files.some(f => f.originalPages === null && f.calculatedPages == null) ? null : files.reduce((n, f) => n + (f.originalPages ?? 0), 0),
+		return { files, ...(includesImages ? { includesImages } : {}), originalPages: files.some(f => f.originalPages === null && f.calculatedPages == null) ? null : files.reduce((n, f) => n + (f.originalPages ?? 0), 0),
 		units: files.some(f => f.units === null) ? null : files.reduce((n, f) => n + f.units, 0) };
 	}
 	return { onDocument, result };

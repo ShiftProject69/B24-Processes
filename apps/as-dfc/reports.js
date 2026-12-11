@@ -7,6 +7,7 @@ import yauzl from 'yauzl';
 import yazl from 'yazl';
 
 const types = { invoice: 'Faktura / Invoice', bill: 'Rachunek / Bill', pro_forma: 'Pro forma / Pro forma invoice', contract: 'Umowa / Contract', statement: 'Wyciąg bankowy / Bank statement', other: 'Inny dokument / Other document' };
+const imagePagesLabel = 'Strony źródłowe (PDF i obrazy) / Source pages (PDF and images)';
 const green = '205A50';
 const asset = name => fileURLToPath(new URL('./assets/' + name, import.meta.url));
 const printer = new PdfPrinter({ Inter: { normal: asset('Inter-Regular.ttf'), bold: asset('Inter-SemiBold.ttf') } });
@@ -58,7 +59,7 @@ async function makePdf(result, files, reportDate) {
 		{ text: 'AS:DFC', color: '#535CE5', bold: true, fontSize: 9 },
 		{ text: 'Raport z obliczenia liczby dokumentów / Document count report', fontSize: 16, bold: true, margin: [0, 7, 0, 5] },
 		{ text: 'Pliki / Files: ' + files.length + '     Dokumenty / Documents: ' + files.reduce((n,f) => n + f.documents.length, 0) +
-			(files.some(f => f.characters != null) ? '     Strony PDF / PDF pages: ' : '     Strony / Pages: ') + result.originalPages, color: '#666666' },
+			(files.some(f => f.characters != null) && !result.includesImages ? '     Strony PDF / PDF pages: ' : '     Strony / Pages: ') + result.originalPages, color: '#666666' },
 		{ text: 'Suma jednostek / Total tariff units: ' + result.units, fontSize: 15, bold: true, margin: [0, 9, 0, 18] },
 		pdfTable(fileHeaders, [157, 125, 92, 83], files.map(f => [flowingPath(f.path), f.types, f.originalPages ?? '—', f.units])),
 		{ text: 'Rozliczenie według pliku / Calculation by file', headlineLevel: 1, fontSize: 13, bold: true, margin: [0, 22, 0, 0] }
@@ -97,7 +98,7 @@ async function makeWorkbook(result, files, reportDate) {
 	}
 	summary.addRows([['AS:DFC · Podsumowanie / Summary', 'Liczba / Count'], ['Pliki w rejestrze / Files in register', files.length],
 		['Dokumenty / Documents', files.reduce((n, f) => n + f.documents.length, 0)],
-		['Strony oryginału / Original pages', { formula: "SUM('Pliki - Files'!C2:C" + registry.rowCount + ')', result: result.originalPages }],
+		[result.includesImages ? imagePagesLabel : 'Strony oryginału / Original pages', { formula: "SUM('Pliki - Files'!C2:C" + registry.rowCount + ')', result: result.originalPages }],
 		['Suma jednostek / Total tariff units', { formula: "SUM('Pliki - Files'!D2:D" + registry.rowCount + ')', result: result.units }]]);
 	for (const [sheet, widths] of [[summary, [34, 18]], [registry, hasText ? [48, 55, 24, 22, 18, 28] : [48, 55, 24, 22]], [detail, [48, 15, 24, 24, 30, 16, 12, 22]]]) {
 		sheet.views = [{ state: 'frozen', ySplit: 1 }];
@@ -174,5 +175,6 @@ export async function readReportCalculation(bytes, inventory) {
 	});
 	const units = files.reduce((sum, f) => sum + f.units, 0);
 	if (n !== detail.rowCount + 1 || units !== summary.getCell('B5').result) throw new Error('Проверить итог рапорта');
-	return { files, units, originalPages: files.reduce((sum, f) => sum + f.originalPages, 0) };
+	const includesImages = summary.getCell('A4').value === imagePagesLabel;
+	return { files, units, ...(includesImages ? { includesImages } : {}), originalPages: files.reduce((sum, f) => sum + f.originalPages, 0) };
 }
