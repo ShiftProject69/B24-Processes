@@ -2,10 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { openAIPilot } from './openai-pilot.js';
 import { classifyPackage } from './classify.js';
-import { invoice, invoiceDoc, answer } from './fixtures/classification.js';
+import { buffer } from 'node:stream/consumers';
+import ExcelJS from 'exceljs';
+import yazl from 'yazl';
+import { createReports, readReportCalculation } from './reports.js';
+import { invoice, invoiceDoc, answer, pages } from './fixtures/classification.js';
 import { pilotOptions } from './pilot-mode.js';
 
-test('серверный режим требует запись и отдельный ключ, запрос без PDF отклоняется', async () => {
+test('серверный режим требует запись и отдельный ключ, запрос с пустым PDF отклоняется', async () => {
 	const env = { AS_DFC_CLASSIFICATION: 'openai', AS_DFC_WRITE: 'true', AS_DFC_OPENAI_API_KEY: 'test' };
 	await assert.rejects(pilotOptions({ ...env, AS_DFC_WRITE: 'false' }));
 	await assert.rejects(pilotOptions({ ...env, ADS_IDOC_OPENAI_API_KEY: 'test' }));
@@ -40,4 +44,68 @@ test('OpenAI получает каждый PDF входной описи, вкл
 		assert.deepEqual(received, attachments.map(a => a.data));
 		assert.equal(result.units, count * 2);
 	}
+});
+
+test('смешанный комплект через серверный транспорт: PDF, DOCX, XLSX, TXT и восстановление отчёта', async () => {
+	const book = new ExcelJS.Workbook();
+	book.addWorksheet('PL').getCell('A1').value = 'A'.repeat(1126);
+	const docx = new yazl.ZipFile();
+	docx.addBuffer(Buffer.from('<Types/>'), '[Content_Types].xml');
+	docx.addBuffer(Buffer.from('<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Faktura EUR</w:t></w:r></w:p></w:body></w:document>'), 'word/document.xml');
+	docx.end();
+	const files = [
+		{ id: 1, name: '1.pdf', data: invoice },
+		{ id: 2, name: '2.docx', data: await buffer(docx.outputStream) },
+		{ id: 3, name: '3.xlsx', data: Buffer.from(await book.xlsx.writeBuffer()) },
+		{ id: 4, name: '4.txt', data: Buffer.from('Umowa. Wyciąg.') }
+	];
+	const seen = [];
+	const docs = [
+		[invoiceDoc], [{ kind: 'invoice', currency: 'EUR', pages: pages('pl') }],
+		[{ kind: 'statement', currency: null, pages: pages('pl','pl') }],
+		['statement','contract'].map(kind => ({ kind, currency: null, pages: pages('pl') }))
+	];
+	const options = openAIPilot({ AS_DFC_OPENAI_API_KEY: 'synthetic' }, async (_, init) => {
+		const r = JSON.parse(init.body);
+		seen.push(r.input[0].content);
+		assert.equal(r.store, false);
+		return Response.json(answer({ documents: docs[seen.length - 1], issues: [] }));
+	});
+	const result = await classifyPackage(files, options.classification);
+	assert.equal(seen.length, 4);
+	assert.equal(seen[0][1].type, 'input_file');
+	assert.ok(seen.slice(1).every(parts => parts.every(p => p.type === 'input_text')));
+	assert.match(seen[1][1].text, /Faktura EUR/);
+	assert.deepEqual(result.files.map(f => f.units), [2,2,2,2]);
+	assert.equal(result.files[2].originalPages, null);
+	assert.equal(result.files[2].characters, 1126);
+	const reports = await createReports(result, new Date(2026, 0, 1));
+	const reportBook = new ExcelJS.Workbook();
+	await reportBook.xlsx.load(reports.xlsx);
+	const registry = reportBook.getWorksheet('Pliki - Files');
+	assert.equal(reportBook.getWorksheet('Podsumowanie - Summary').getCell('B5').result, 8);
+	assert.equal(registry.getCell('C4').value, null);
+	assert.equal(registry.getCell('E4').value, 1126);
+	assert.equal(registry.getCell('F4').value, 2);
+	const inventory = result.files.map(({ path, position, sourceId, size, sha256 }) =>
+		({ path, position, sourceId, size, sha256 }));
+	const restored = await readReportCalculation(reports.xlsx, inventory);
+	assert.equal(restored.units, 8);
+	assert.deepEqual(await createReports(restored, new Date(2026, 0, 1)), reports);
+});
+
+test('одинаковые входные тексты учитываются дважды, неизвестный формат блокирует итог', async () => {
+	const file = { id: 1, name: 'a.txt', data: Buffer.from('Faktura EUR') };
+	let calls = 0;
+	const options = { model: 'test', createResponse: async () => {
+		calls++;
+		return answer({ documents: [{ kind: 'invoice', currency: 'EUR', pages: pages('pl') }], issues: [] });
+	} };
+	const result = await classifyPackage([file, { ...file, id: 2 }], options);
+	assert.equal(calls, 2);
+	assert.equal(result.units, 4);
+	const incomplete = await classifyPackage([file, { ...file, name: 'a.unknown' }], options);
+	assert.equal(calls, 3);
+	assert.equal(incomplete.units, null);
+	assert.match(incomplete.files[1].issues[0], /unknown/);
 });

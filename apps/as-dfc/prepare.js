@@ -16,12 +16,22 @@ function decodeText(data) {
 
 function textResult(blocks) {
 	let characters = 0;
+	const textPages = [];
+	let page = '';
 	for (const block of blocks) {
-		// Count Unicode code points, including source spaces, excluding separators added for the model.
-		for (const _ of block) characters++;
+		if (!block) continue;
+		if (page) page += '\n'; // Formatting between extracted blocks carries no tariff weight.
+		for (const character of block) {
+			page += character;
+			if (++characters % 1125 === 0) {
+				textPages.push(page);
+				page = '';
+			}
+		}
 	}
-	return { kind: 'text', text: blocks.join('\n'), originalPages: null, characters,
-		calculatedPages: Math.ceil(characters / 1125) };
+	if (page) textPages.push(page);
+	return { kind: 'text', text: blocks.join('\n'), textPages, originalPages: null, characters,
+		calculatedPages: textPages.length };
 }
 
 function cellText(cell, date1904) {
