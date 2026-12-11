@@ -55,8 +55,8 @@ function pilot(interrupt, review = false, classifier, validateInventory, sample)
 		if (interrupt === step) { interrupt = null; offline = true; throw new Error('committed, response lost'); }
 		return { result: { item: structuredClone(card) } };
 	} };
-	function queue() {
-		return createProcessingQueue({ client, ids: [7], write: true, portalUrl: 'https://test.invalid',
+	function queue({ ids } = { ids:[7] }) {
+		return createProcessingQueue({ client, ids, write: true, portalUrl: 'https://test.invalid',
 			validateInventory, partLimit: sample ? undefined : 1600, reconcileDelayMs: 0, onError: (step, id, error) => errors.push(error || new Error(step)),
 			fetchClient: async url => {
 				assert.equal(url.origin, 'https://test.invalid');
@@ -130,6 +130,49 @@ test('от HTTP-вебхука до второй стадии после пот�
 	restarted.enqueue(7);
 	await restarted.whenIdle();
 	assert.equal(p.events.length, 10);
+});
+
+test('ручной вебхук восстанавливает сохранённый Excel после перезапуска без списка ID', async () => {
+	const p = pilot('xlsx');
+	p.card.ufCrm233ShiftIntakeState = 10323;
+	async function manualTrigger(queue) {
+		const server = webhookServer({ queue, secret:'test' });
+		server.listen(0, '127.0.0.1');
+		await once(server, 'listening');
+		try {
+			const response = await fetch('http://127.0.0.1:' + server.address().port + '/webhooks/as-dfc?id=7',
+				{ method:'POST', headers:{ Authorization:'Bearer test' } });
+			assert.equal(response.status, 202);
+			await queue.whenIdle();
+		} finally {
+			await new Promise(resolve => server.close(resolve));
+		}
+	}
+	await manualTrigger(p.queue({}));
+	assert.equal(p.errors.length, 1);
+	assert.equal(p.card.stageId, start);
+	assert.equal(p.card[unitsField], null);
+	assert.equal(p.card[reportField].length, 1);
+	const workbookId = p.card[reportField][0].id;
+	assert.match(p.files.get(workbookId).name, /\.xlsx$/);
+	assert.equal(p.events.filter(event => event === 'AI').length, 2);
+	const before = p.events.slice();
+	p.reconnect();
+	const restarted = p.queue({});
+	await restarted.poll();
+	await restarted.whenIdle();
+	assert.deepEqual(p.events, before);
+	await manualTrigger(restarted);
+	assert.deepEqual(p.events.slice(before.length), ['pdf', unitsField, 'stageId']);
+	assert.equal(p.card[unitsField], 9);
+	assert.equal(p.card.stageId, nextStage);
+	assert.equal(p.card[reportField][0].id, workbookId);
+	assert.equal(p.card[reportField].length, 2);
+	const completed = structuredClone(p.card);
+	await manualTrigger(restarted);
+	assert.deepEqual(p.card, completed);
+	assert.deepEqual(p.events.slice(before.length), ['pdf', unitsField, 'stageId']);
+	assert.equal(p.errors.length, 1);
 });
 
 test('спорная классификация оставляет карточку на первой стадии без публикации', async () => {
