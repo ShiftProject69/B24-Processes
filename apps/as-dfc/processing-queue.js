@@ -40,11 +40,11 @@ export function portalFileReader(portalUrl, fetchClient = fetch) {
 	};
 }
 
-export function createProcessingQueue({ client, ids, write = false, portalUrl, fetchClient, partLimit, reconcileDelayMs, onError, classification, validateInventory, includesAttachment }) {
+export function createProcessingQueue({ client, ids, write = false, portalUrl, fetchClient, partLimit, reconcileDelayMs, onError, classification, validateInventory }) {
 	let onReady = id => console.log('AS:DFC crm.item.list ready', id);
 	if (write === true) {
 		const readFile = portalFileReader(portalUrl, fetchClient);
-		const upload = createFileUploader({ client, readFile, zipField: archiveField, partLimit, reconcileDelayMs, validateInventory, includesAttachment });
+		const upload = createFileUploader({ client, readFile, zipField: archiveField, partLimit, reconcileDelayMs, validateInventory });
 		onReady = classification ? createCycle({ client, readFile, upload, classification, reconcileDelayMs }) : upload;
 	}
 	return createQueue({ client, ids, onReady, onError });

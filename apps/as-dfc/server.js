@@ -9,7 +9,7 @@ import { pilotOptions } from './pilot-mode.js';
 const config = loadBitrixConfig();
 const options = await pilotOptions(process.env);
 // The 75 MB pilot sends ZIP bytes as base64 to CRM. Allow large transfers on this application only.
-const fetchClient = options.includesAttachment
+const fetchClient = options.classification && options.classification.model !== 'fixture'
 	? (url, init) => fetch(url, { ...init, redirect: 'error', signal: AbortSignal.timeout(240_000) })
 	: fetch;
 const queue = createProcessingQueue({

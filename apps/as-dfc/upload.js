@@ -33,7 +33,7 @@ export function sourceVersion(item) {
 		files(item, sourceField).map(file => String(file.id))]);
 }
 
-export function createFileUploader({ client, readFile, zipField, partLimit, validateInventory, includesAttachment, reconcileDelayMs = 1000 }) {
+export function createFileUploader({ client, readFile, zipField, partLimit, validateInventory, reconcileDelayMs = 1000 }) {
 	if (!/^ufCrm233\w+$/.test(zipField || '') || [sourceField, documentField, 'ufCrm233_1796867043783'].includes(zipField)) {
 		throw new Error('Для ZIP требуется отдельное файловое поле AS:DFC');
 	}
@@ -54,7 +54,7 @@ export function createFileUploader({ client, readFile, zipField, partLimit, vali
 		async function* attachments() {
 			for (const file of files(initial, sourceField)) {
 				const attachment = await readFile(file);
-				if (!includesAttachment || includesAttachment(attachment.data)) yield { ...attachment, id: file.id };
+				yield { ...attachment, id: file.id };
 			}
 		}
 		const { parts, inventory } = await buildZipParts(attachments(), partLimit);
