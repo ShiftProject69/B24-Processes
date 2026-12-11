@@ -103,6 +103,7 @@ async function classifyDocument(prepared, file, model, createResponse) {
 				? 'Укажи номера предоставленных расчётных страниц для каждого логического документа. Одна страница может принадлежать нескольким документам. Внутри одного документа перечисли её один раз. Охвати все страницы. Для каждой укажи язык pl или other.'
 				: 'Для каждого документа укажи номера исходных страниц от 1 и язык каждой. Перечисли все страницы ровно один раз.',
 			'Полный перевод польского текста тарифицируется как pl. При частичном переводе выбери наиболее вероятный язык. При нечитаемом содержимом или неразличимых границах верни причину в issues. При ясной классификации issues пуст.',
+			...(file.mailBody ? ['Это текст письма. Верни один документ вида other, currency=null, укажи язык каждой страницы.'] : []),
 			'Не вычисляй тариф и не возвращай персональные данные.'
 		].join(' '),
 		input: [{ role: 'user', content }],
@@ -116,6 +117,9 @@ async function classifyDocument(prepared, file, model, createResponse) {
 		throw new Error('Некорректный список замечаний OpenAI');
 	}
 	if (answer.issues.length) return { documents: [], units: null, issues: answer.issues };
+	if (file.mailBody && (answer.documents?.length !== 1 || answer.documents[0].kind !== 'other')) {
+		throw new ReviewRequired('Некорректная классификация текста письма');
+	}
 	const documents = calculateTariff(answer.documents, text ? prepared.calculatedPages : prepared.originalPages, text);
 	return { documents, units: documents.reduce((n, doc) => n + doc.units, 0), issues: [] };
 }

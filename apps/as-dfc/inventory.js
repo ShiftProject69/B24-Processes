@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { crc32, gunzip } from 'node:zlib';
 import { promisify } from 'node:util';
 import { isAdditionalArchive, readAdditionalArchive } from './archive-reader.js';
+import { readMail } from './mail.js';
 import yauzl from 'yauzl';
 
 export const inventoryByteLimit = 256 * 1024 * 1024;
@@ -34,10 +35,32 @@ export async function buildInventory(attachments, options = {}) {
 		if (bytes > maxBytes) throw new Error('Превышен лимит байтов: ' + path);
 	}
 
-	async function visit(data, path, sourceId, depth) {
+	async function visit(data, path, sourceId, depth, mailBody = false) {
+		if (/\.(eml|msg)$/i.test(path)) {
+			if (depth >= maxDepth) throw new Error('Превышена глубина письма: ' + path);
+			try {
+				const { body, attachments } = await readMail(data, path);
+				async function child(name, bytes, isBody = false) {
+					if (++count > maxEntries) throw new Error('Превышен лимит записей');
+					const childPath = path + '/' + name;
+					charge(bytes.length, childPath);
+					await visit(bytes, childPath, sourceId, depth + 1, isBody);
+				}
+				if (body?.trim()) await child('body.txt', Buffer.from(body), true);
+				if (!body?.trim() && !attachments.length) throw new Error('Письмо пусто');
+				for (const [index, attachment] of attachments.entries()) {
+					checkName(attachment.name);
+					if (attachment.name.includes('/')) throw new Error('Имя вложения содержит путь');
+					await child(String(index + 1).padStart(4, '0') + '/' + attachment.name, attachment.data);
+				}
+				return;
+			} catch (error) {
+				throw new Error(path + ': ' + error.message, { cause:error });
+			}
+		}
 		const signature = data.length >= 4 ? data.readUInt32LE(0) : 0;
 		const isZip = signature === 0x04034b50 || signature === 0x06054b50 || /\.zip$/i.test(path);
-		if (isZip) {
+		if (!mailBody && isZip) {
 			let zip;
 			try {
 				zip = await yauzl.fromBufferPromise(data);
@@ -72,7 +95,7 @@ export async function buildInventory(attachments, options = {}) {
 			} finally {
 				zip?.close();
 			}
-		} else if (isAdditionalArchive(data, path)) {
+		} else if (!mailBody && isAdditionalArchive(data, path)) {
 			if (depth >= maxDepth) throw new Error('Превышена глубина архива: ' + path);
 			try {
 				// libarchive can accept a bad gzip trailer. zlib verifies CRC and bounds the output.
@@ -99,7 +122,7 @@ export async function buildInventory(attachments, options = {}) {
 		}
 		if (paths.has(path)) throw new Error('Повторяющийся полный путь: ' + path);
 		paths.add(path);
-		const row = { position: inventory.length + 1, sourceId, path, size: data.length,
+		const row = { position: inventory.length + 1, sourceId, path, ...(mailBody ? { mailBody:true } : {}), size: data.length,
 			sha256: createHash('sha256').update(data).digest('hex') };
 		inventory.push(row);
 		if (options.onDocument) await options.onDocument(row, data);
