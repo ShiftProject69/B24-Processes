@@ -2,6 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { execFileSync } from 'node:child_process';
+import { readFile } from 'node:fs/promises';
+import { openAIPilot } from './openai-pilot.js';
+import { buildInventory } from './inventory.js';
+import { createReports, readReportCalculation } from './reports.js';
 import ExcelJS from 'exceljs';
 import { createProcessingQueue, archiveField } from './processing-queue.js';
 import { documentField, sourceField } from './upload.js';
@@ -14,10 +18,17 @@ import { pilotOptions } from './pilot-mode.js';
 const start = 'DT1134_395:NEW';
 const ref = id => ({ id, urlMachine: '/files/' + id });
 
-function pilot(interrupt, review = false, classifier, validateInventory) {
+function pilot(interrupt, review = false, classifier, validateInventory, sample) {
 	const card = { id: 7, categoryId: 395, stageId: start, ufCrm233ShiftIntakeState: 10319, createdTime: '2026-12-11T03:00:00Z',
 		[sourceField]: [ref(1), ref(2)], [documentField]: [], [archiveField]: [], [reportField]: [], [unitsField]: null };
 	const files = new Map([[1, { name: 'invoice-eur.pdf', data: invoice }], [2, { name: 'mixed-documents.pdf', data: mixed }]]);
+	if (sample) {
+		files.clear();
+		card[sourceField] = sample.inputs.map((file, index) => {
+			files.set(index + 1, file);
+			return ref(index + 1);
+		});
+	}
 	const events = [];
 	const errors = [];
 	let offline = false;
@@ -46,14 +57,18 @@ function pilot(interrupt, review = false, classifier, validateInventory) {
 	} };
 	function queue() {
 		return createProcessingQueue({ client, ids: [7], write: true, portalUrl: 'https://test.invalid',
-			validateInventory, partLimit: 1600, reconcileDelayMs: 0, onError: (step, id, error) => errors.push(error || new Error(step)),
+			validateInventory, partLimit: sample ? undefined : 1600, reconcileDelayMs: 0, onError: (step, id, error) => errors.push(error || new Error(step)),
 			fetchClient: async url => {
 				assert.equal(url.origin, 'https://test.invalid');
 				const file = files.get(Number(url.pathname.split('/').pop()));
 				return new Response(file.data, { headers: { 'Content-Disposition': "attachment; filename*=UTF-8''" + encodeURIComponent(file.name) } });
 			}, classification: { model: classifier?.model || 'test', createResponse: async request => {
-				assert.equal(card[documentField].length, 2);
+				assert.equal(card[documentField].length, sample?.documentCount ?? 2);
 				assert.equal(request.store, false);
+				if (sample) {
+					events.push('AI');
+					return classifier.createResponse(request);
+				}
 				const bytes = Buffer.from(request.input[0].content[1].file_data.split(',')[1], 'base64');
 				assert.ok(bytes.equals(invoice) || bytes.equals(mixed));
 				events.push('AI');
@@ -164,3 +179,74 @@ test('пилот Б24 отклоняет постороннее вложение
 	await assert.rejects(pilotOptions({ AS_DFC_CLASSIFICATION: 'fixture' }));
 	await assert.rejects(pilotOptions({ AS_DFC_WRITE: 'true', AS_DFC_CLASSIFICATION: 'typo' }));
 });
+
+for (const unknown of [false, true]) {
+	test('смешанная карточка: ' + (unknown ? 'неизвестный формат блокирует публикацию' : 'сверка всех позиций и переход стадии'), async () => {
+		const sheet = new ExcelJS.Workbook();
+		sheet.addWorksheet('Opis').addRow(['Opis kosztów']);
+		const body = 'Przesyłam fakturę.';
+		const mail = ['MIME-Version: 1.0','Content-Type: multipart/mixed; boundary=x','',
+			'--x','Content-Type: text/plain; charset=UTF-8','',body,'--x','Content-Type: application/pdf',
+			'Content-Disposition: attachment; filename="invoice.pdf"','Content-Transfer-Encoding: base64','',
+			invoice.toString('base64'),'--x--',''].join('\r\n');
+		const inputs = [
+			{ name:'bundle.pdf', data:mixed },
+			{ name:'table.xlsx', data:await sheet.xlsx.writeBuffer() },
+			{ name:'photo.jpg', data:await readFile(new URL('./fixtures/photo-invoice.jpg', import.meta.url)) },
+			{ name:'bank.mt940', data:Buffer.from(':20:TEST\n:86:Opłata') },
+			{ name:'mail.eml', data:Buffer.from(mail) }
+		];
+		if (unknown) inputs.push({name:'extra.unknown', data:Buffer.from('unknown synthetic file')});
+		const paths = ['0001/bundle.pdf','0002/table.xlsx','0003/photo.jpg','0004/bank.mt940',
+			'0005/mail.eml/body.txt','0005/mail.eml/0001/invoice.pdf'];
+		const onePage = {kind:'other', currency:null, pages:[{number:1, language:'pl'}]};
+		const cases = [
+			['input_file',mixed,mixedDocs], ['input_text','Opis kosztów',[onePage]],
+			['input_image',null,[{...invoiceDoc,pages:onePage.pages}]],
+			['input_text',':20:TEST\n:86:Opłata',[{...onePage,kind:'statement'}]],
+			['input_text',body,[onePage]], ['input_file',invoice,[invoiceDoc]]
+		];
+		let calls = 0;
+		const {classification} = openAIPilot({AS_DFC_OPENAI_API_KEY:'test'}, async (_, init) => {
+			const request = JSON.parse(init.body);
+			const [type, material, documents] = cases[calls++];
+			const content = request.input[0].content;
+			assert.equal(content.length,2);
+			assert.equal(content[1].type,type);
+			assert.match(request.instructions,/Классифицируй бухгалтерские документы/);
+			if (type === 'input_file') assert.deepEqual(Buffer.from(content[1].file_data.split(',')[1],'base64'),material);
+			if (type === 'input_image') assert.match(content[1].image_url,/^data:image\/jpeg;base64,/);
+			if (type === 'input_text') assert.deepEqual(JSON.parse(content[1].text),[material]);
+			if (material === body) assert.match(request.instructions,/Это текст письма/);
+			return Response.json(answer({documents,issues:[]}));
+		});
+		const inventory = await buildInventory(inputs.map((file,i) => ({...file,id:i+1})));
+		assert.deepEqual(inventory.map(row => row.path), unknown ? [...paths,'0006/extra.unknown'] : paths);
+		const p = pilot(null,false,classification,undefined,{inputs,documentCount:inventory.length});
+		p.card.ufCrm233ShiftIntakeState = 10323;
+		const queue = p.queue();
+		queue.enqueue(7);
+		await queue.whenIdle();
+		if (p.errors.length && !unknown) throw p.errors[0];
+		assert.equal(calls,6);
+		if (unknown) {
+			assert.ok(p.files.get(p.card[documentField].at(-1).id).data.equals(inputs.at(-1).data));
+			assert.equal(p.errors.length,1);
+			assert.deepEqual(p.card[reportField],[]);
+			assert.equal(p.card[unitsField],null);
+			assert.equal(p.card.stageId,start);
+			return;
+		}
+		assert.equal(p.card.stageId,nextStage);
+		assert.equal(p.card[unitsField],16);
+		const [xlsx,pdf] = p.card[reportField].map(f => p.files.get(f.id).data);
+		const book = new ExcelJS.Workbook();
+		await book.xlsx.load(xlsx);
+		const registry = book.getWorksheet('Pliki - Files');
+		assert.equal(book.worksheets[0].getCell('B5').result,16);
+		assert.deepEqual(paths.map((_,i) => registry.getCell('A'+(i+2)).value),paths);
+		assert.deepEqual(paths.map((_,i) => registry.getCell('D'+(i+2)).result),[7,2,2,1,2,2]);
+		const restored = await readReportCalculation(xlsx, inventory);
+		assert.deepEqual((await createReports(restored,book.created)).pdf,pdf);
+	});
+}
