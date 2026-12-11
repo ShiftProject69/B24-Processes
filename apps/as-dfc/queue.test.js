@@ -60,3 +60,25 @@ test('занятый обработчик не мешает обходу стр�
 	await tick();
 	assert.deepEqual(ready, [1, ...rows.slice(3).map(r => r.id)]);
 });
+
+test('сервер ждёт вебхук и опрашивает только полученные ID до готовности', async () => {
+	const waiting = item(2);
+	waiting.ufCrm233ShiftIntakeState = 10319;
+	const client = portal([item(1), waiting]);
+	const processed = [];
+	const queue = createQueue({ client, onReady: id => processed.push(id) });
+	await queue.poll();
+	assert.deepEqual(client.reads, []);
+	assert.equal(queue.enqueue(2), true);
+	await queue.whenIdle();
+	await queue.poll();
+	await queue.whenIdle();
+	assert.deepEqual(processed, []);
+	waiting.ufCrm233ShiftIntakeState = 10323;
+	await queue.poll();
+	await queue.whenIdle();
+	await queue.poll();
+	await queue.whenIdle();
+	assert.deepEqual(processed, [2]);
+	assert.deepEqual(client.reads, [{ id: 2 }, { id: 2 }, { id: 2 }]);
+});

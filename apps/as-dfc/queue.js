@@ -7,7 +7,8 @@ export function isReady(item) {
 }
 
 export function createQueue({ client, ids, onReady, onError = step => console.error('AS:DFC failed', step) }) {
-	const allowed = new Set(ids);
+	const allowed = ids ? new Set(ids) : null;
+	const waiting = new Set();
 	const pending = new Set();
 	let working = false;
 	let idle = Promise.resolve();
@@ -23,7 +24,13 @@ export function createQueue({ client, ids, onReady, onError = step => console.er
 			for (const id of pending) {
 				try {
 					const page = await list({ id });
-					if (isReady(page.result.items[0])) await onReady(id);
+					const item = page.result.items.find(row => Number(row.id) === id);
+					if (isReady(item)) {
+						await onReady(id);
+						waiting.delete(id);
+					} else if (item?.stageId !== stageId || Number(item.categoryId) !== 395) {
+						waiting.delete(id);
+					}
 				} catch (error) {
 					onError('check-card', id, error);
 				} finally {
@@ -36,13 +43,18 @@ export function createQueue({ client, ids, onReady, onError = step => console.er
 	}
 
 	function enqueue(id) {
-		if (!allowed.has(id)) return false;
+		if (!Number.isSafeInteger(id) || id < 1 || (allowed && !allowed.has(id))) return false;
+		if (!allowed) waiting.add(id);
 		pending.add(id);
 		if (!working) idle = drain();
 		return true;
 	}
 
 	async function poll() {
+		if (!allowed) {
+			for (const id of waiting) enqueue(id);
+			return;
+		}
 		if (polling) return;
 		polling = true;
 		try {
