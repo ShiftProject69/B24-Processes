@@ -1,11 +1,14 @@
 import { createHash } from 'node:crypto';
 
+import { openAIPilot } from './openai-pilot.js';
+
 export async function pilotOptions(env) {
 	const write = env.AS_DFC_WRITE === 'true';
 	const mode = env.AS_DFC_CLASSIFICATION || 'off';
 	if (mode === 'off') return { write };
+	if (mode === 'openai' && write) return openAIPilot(env);
 	if (mode !== 'fixture' || !write) {
-		throw new Error('Для AS_DFC_CLASSIFICATION=fixture требуется AS_DFC_WRITE=true. Для обычной очереди укажите off.');
+		throw new Error('Режимы openai и fixture требуют AS_DFC_WRITE=true. Для обычной очереди укажите off.');
 	}
 	const { invoice, mixed, invoiceDoc, mixedDocs, answer } = await import('./fixtures/classification.js');
 	const digest = data => createHash('sha256').update(data).digest('hex');
