@@ -1,0 +1,95 @@
+import { createHash } from 'node:crypto';
+import { extname } from 'node:path/posix';
+import { buffer } from 'node:stream/consumers';
+import { files, verifiedFiles } from './verified-files.js';
+import yauzl from 'yauzl';
+import { isReady } from './queue.js';
+import { buildZipParts } from './zip-parts.js';
+
+export const archiveField = 'ufCrm233_1796953933415';
+export const sourceField = 'ufCrm233_1743773060741';
+export const documentField = 'ufCrm233_1776669602385';
+const digest = data => createHash('sha256').update(data).digest('hex');
+
+export function documentName({ path, position }) {
+	const [, ...segments] = path.split('/');
+	const name = segments.join(' — ').replace(/[<>:"\\|?*#]/g, '_');
+	const extension = extname(segments.at(-1)).replace(/[<>:"\\|?*#]/g, '_');
+	const suffix = ' [' + position + ']' + extension;
+	const budget = 240 - Buffer.byteLength(suffix);
+	if (budget <= 0) throw new Error('Слишком длинное расширение: ' + path);
+	let stem = '';
+	let size = 0;
+	for (const letter of name.slice(0, name.length - extension.length)) {
+		size += Buffer.byteLength(letter);
+		if (size > budget) break;
+		stem += letter;
+	}
+	return stem + suffix;
+}
+
+export function sourceVersion(item) {
+	return JSON.stringify([item.ufCrm233ShiftSubmissionId, item.ufCrm233ShiftReportVersion,
+		files(item, sourceField).map(file => String(file.id))]);
+}
+
+export function createFileUploader({ client, readFile, zipField, partLimit, validateInventory, reconcileDelayMs = 1000 }) {
+	if (!/^ufCrm233\w+$/.test(zipField || '') || [sourceField, documentField, 'ufCrm233_1796867043783'].includes(zipField)) {
+		throw new Error('Для ZIP требуется отдельное файловое поле AS:DFC');
+	}
+	const active = new Map();
+
+	async function upload(id) {
+		const target = { entityTypeId: 1134, id };
+		const read = async () => (await client.DoRequest('crm.item.get', target)).result.item;
+		const initial = await read();
+		if (!isReady(initial)) throw new Error('Карточка не готова к загрузке');
+		const version = sourceVersion(initial);
+		const destinations = [zipField, documentField];
+		function checkCard(item) {
+			if (!isReady(item) || sourceVersion(item) !== version) throw new Error('Стадия, статус или отправка изменились');
+		}
+		const { ensureFile, checkFields } = verifiedFiles({ client, readFile, destinations, initial, target, read, checkCard, reconcileDelayMs });
+
+		async function* attachments() {
+			for (const file of files(initial, sourceField)) {
+				yield { ...await readFile(file), id: file.id };
+			}
+		}
+		const { parts, inventory } = await buildZipParts(attachments(), partLimit);
+		if (!inventory.length) throw new Error('Пустая опись');
+		validateInventory?.(inventory);
+		const fingerprint = digest(JSON.stringify([version, inventory])).slice(0, 16);
+		const confirmed = [];
+		for (const part of parts) {
+			const name = 'DFC-' + id + '-' + fingerprint + '-' + part.name;
+			const fileId = await ensureFile(zipField, name, part.data, digest(part.data));
+			confirmed.push({ part: part.name, name, fileId });
+		}
+
+		let index = 0;
+		for (const part of parts) {
+			const zip = await yauzl.fromBufferPromise(part.data);
+			try {
+				for await (const entry of zip.eachEntry()) {
+					const row = inventory[index++];
+					const data = await buffer(await zip.openReadStreamPromise(entry));
+					if (row?.part !== part.name || row.path !== entry.fileName ||
+						data.length !== row.size || digest(data) !== row.sha256) throw new Error('ZIP расходится с описью');
+					row.fileId = await ensureFile(documentField, documentName(row), data, row.sha256);
+				}
+			} finally {
+				zip.close();
+			}
+		}
+		if (index !== inventory.length) throw new Error('Неполная опись ZIP');
+		checkFields(await read());
+		return { cardId: id, version, parts: confirmed, inventory };
+	}
+
+	return id => {
+		const key = String(id);
+		if (!active.has(key)) active.set(key, upload(id).finally(() => active.delete(key)));
+		return active.get(key);
+	};
+}

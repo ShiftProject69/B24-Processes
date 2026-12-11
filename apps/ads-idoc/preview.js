@@ -1,5 +1,5 @@
 import { pathToFileURL } from 'node:url';
-import { spawnSync } from 'node:child_process';
+import { countPdfPages } from '../../shared/pdf/pages.js';
 import { loadBitrixConfig } from '../../shared/config.js';
 import BitrixClient from '../../shared/bitrix/client.js';
 
@@ -50,9 +50,7 @@ async function readScan(file, portalUrl, index) {
 	const { data, headers } = await downloadScan(url);
 	const mime = headers.get('content-type')?.split(';')[0];
 	if (data.subarray(0, 5).toString() === '%PDF-') {
-		const info = spawnSync('pdfinfo', ['-'], { input: data, encoding: 'utf8', env: { ...process.env, LC_ALL: 'C' } });
-		const pages = Number(info.stdout?.match(/^Pages:\s+(\d+)/m)?.[1]);
-		if (info.status !== 0 || !pages) throw new Error('Для подсчёта страниц требуется pdfinfo и читаемый PDF.');
+		const pages = countPdfPages(data);
 		return { pages, part: { type: 'input_file', filename: 'scan-' + index + '.pdf', file_data: 'data:application/pdf;base64,' + data.toString('base64') } };
 	}
 	if (!['image/jpeg', 'image/png', 'image/webp'].includes(mime)) throw new Error('Неподдерживаемый формат скана.');

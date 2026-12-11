@@ -1,0 +1,47 @@
+import { createHash } from 'node:crypto';
+import { isReady } from './queue.js';
+import { documentField, sourceVersion } from './upload.js';
+import { files } from './verified-files.js';
+import { createPublisher, checkUploadedFiles, reportPrefix, reportField } from './publish.js';
+import { classifyInventory } from './classify.js';
+import { readReportCalculation } from './reports.js';
+
+export function createCycle({ client, readFile, upload, classification, reconcileDelayMs }) {
+	const { model, createResponse } = classification;
+	if (!model || typeof createResponse !== 'function') throw new Error('Для полного цикла требуется клиент классификации');
+	const publish = createPublisher({ client, readFile, reconcileDelayMs });
+	return async id => {
+		const uploaded = await upload(id);
+		async function currentCard() {
+			const { result: { item } } = await client.DoRequest('crm.item.get', { entityTypeId: 1134, id });
+			if (!isReady(item) || sourceVersion(item) !== uploaded.version) throw new Error('Отправка изменилась');
+			checkUploadedFiles(item, uploaded);
+			return item;
+		}
+
+		const current = await currentCard();
+		const name = reportPrefix(id, uploaded.version) + '-расчёт.xlsx';
+		let result;
+		for (const ref of files(current, reportField)) {
+			const file = await readFile(ref);
+			if (file.name !== name) continue;
+			if (result) throw new Error('Несколько рапортов для одной отправки');
+			result = await readReportCalculation(file.data, uploaded.inventory);
+		}
+		if (!result) {
+			const byId = new Map(files(current, documentField).map(f => [String(f.id), f]));
+			result = await classifyInventory(uploaded.inventory, async row => {
+				const { data } = await readFile(byId.get(String(row.fileId)));
+				if (data.length !== row.size || createHash('sha256').update(data).digest('hex') !== row.sha256) {
+					throw new Error('Файл для классификации расходится с описью');
+				}
+				return data;
+			}, { model, createResponse: async request => {
+				await currentCard();
+				return createResponse(request);
+			} });
+		}
+		if (result.units === null) throw new Error('Расчёт требует ручной проверки');
+		return publish(id, uploaded, result);
+	};
+}

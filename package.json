@@ -10,10 +10,18 @@
     "preview:ads-idoc": "node apps/ads-idoc/preview.js",
     "evaluate:ads-idoc": "node apps/ads-idoc/evaluate.js",
     "start:ads-idoc": "node apps/ads-idoc/server.js",
+    "verify:as-dfc-openai": "node apps/as-dfc/verify-openai.js",
+    "preview:as-dfc-zip": "node apps/as-dfc/preview-zip.js",
+    "preview:as-dfc-inventory": "node apps/as-dfc/preview-inventory.js",
+    "start:as-dfc": "node apps/as-dfc/server.js",
     "start:requests-chats": "node apps/requests-chats/server.js"
   },
   "dependencies": {
     "dotenv": "^16.3.1",
-    "node-cron": "^4.6.0"
+    "exceljs": "^4.4.0",
+    "node-cron": "^4.6.0",
+    "pdfmake": "^0.2.23",
+    "yauzl": "^3.4.0",
+    "yazl": "^3.3.1"
   }
 }
