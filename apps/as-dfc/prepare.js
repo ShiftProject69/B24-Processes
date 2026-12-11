@@ -1,0 +1,130 @@
+import { extname } from 'node:path';
+import { buffer } from 'node:stream/consumers';
+import { crc32 } from 'node:zlib';
+import ExcelJS from 'exceljs';
+import SSF from 'ssf';
+import { SaxesParser } from 'saxes';
+import yauzl from 'yauzl';
+import { countPdfPages } from '../../shared/pdf/pages.js';
+import { inventoryByteLimit } from './inventory.js';
+
+function decodeText(data) {
+	const encoding = data[0] === 0xff && data[1] === 0xfe ? 'utf-16le' :
+		data[0] === 0xfe && data[1] === 0xff ? 'utf-16be' : 'utf-8';
+	return new TextDecoder(encoding, { fatal: true }).decode(data);
+}
+
+function textResult(blocks) {
+	let characters = 0;
+	for (const block of blocks) {
+		// Count Unicode code points, including source spaces, excluding separators added for the model.
+		for (const _ of block) characters++;
+	}
+	return { kind: 'text', text: blocks.join('\n'), originalPages: null, characters,
+		calculatedPages: Math.ceil(characters / 1125) };
+}
+
+function cellText(cell, date1904) {
+	let value = cell.value;
+	if (cell.isMerged && cell.master !== cell) return '';
+	if (cell.type === ExcelJS.ValueType.Formula) value = cell.result;
+	if (value == null) return '';
+	if (value instanceof Date) {
+		const serial = value.getTime() / 86400000 + 25569 - (date1904 ? 1462 : 0);
+		return SSF.format(cell.numFmt || 'yyyy-mm-dd', serial, { date1904 });
+	}
+	if (typeof value === 'number') return SSF.format(cell.numFmt || 'General', value);
+	if (typeof value === 'boolean') return value ? 'TRUE' : 'FALSE';
+	if (typeof value === 'string') return value;
+	if (value.richText) return value.richText.map(run => run.text).join('');
+	if (value.hyperlink) return String(value.text);
+	if (value.error) return value.error;
+	throw new Error('Неизвестный тип ячейки ' + cell.address);
+}
+
+async function prepareWorkbook(data) {
+	const book = new ExcelJS.Workbook();
+	await book.xlsx.load(data);
+	const blocks = [];
+	for (const sheet of book.worksheets) {
+		if (sheet.state !== 'visible') continue;
+		sheet.eachRow(row => {
+			if (row.hidden) return;
+			row.eachCell((cell, column) => {
+				if (sheet.getColumn(column).hidden) return;
+				const value = cellText(cell, book.properties.date1904);
+				if (value) blocks.push(value);
+			});
+		});
+	}
+	return textResult(blocks);
+}
+
+function xmlParser() {
+	const parser = new SaxesParser({ xmlns: true });
+	parser.on('doctype', () => { throw new Error('DOCTYPE в документе не поддерживается'); });
+	return parser;
+}
+
+const wordNamespace = new Set([
+	'http://schemas.openxmlformats.org/wordprocessingml/2006/main',
+	'http://purl.oclc.org/ooxml/wordprocessingml/main'
+]);
+
+function wordParagraphs(xml) {
+	const parser = xmlParser();
+	const paragraphs = [];
+	let paragraph = '', inText = false;
+	parser.on('opentag', tag => {
+		if (!wordNamespace.has(tag.uri)) return;
+		if (tag.local === 't') inText = true;
+		if (tag.local === 'tab') paragraph += '\t';
+		if (tag.local === 'br' || tag.local === 'cr') paragraph += '\n';
+	});
+	parser.on('text', value => { if (inText) paragraph += value; });
+	parser.on('closetag', tag => {
+		if (!wordNamespace.has(tag.uri)) return;
+		if (tag.local === 't') inText = false;
+		if (tag.local === 'p') {
+			paragraphs.push(paragraph);
+			paragraph = '';
+		}
+	});
+	parser.write(xml).close();
+	return paragraphs;
+}
+
+async function prepareOffice(data, extension) {
+	const zip = await yauzl.fromBufferPromise(data);
+	let size = 0;
+	let main = false;
+	const paragraphs = [];
+	try {
+		for await (const entry of zip.eachEntry()) {
+			size += entry.uncompressedSize;
+			if (size > inventoryByteLimit) throw new Error('Превышен лимит распаковки офисного файла');
+			if (extension === '.xlsx') {
+				if (entry.fileName === 'xl/workbook.xml') main = true;
+			} else if (/^word\/(document|header\d+|footer\d+)\.xml$/.test(entry.fileName)) {
+				if (entry.fileName === 'word/document.xml') main = true;
+				const bytes = await buffer(await zip.openReadStreamPromise(entry));
+				if (crc32(bytes) !== entry.crc32) throw new Error('Повреждён компонент Word');
+				for (const text of wordParagraphs(decodeText(bytes))) paragraphs.push(text);
+			}
+		}
+	} finally {
+		zip.close();
+	}
+	if (!main) throw new Error('Отсутствует основной документ ' + extension);
+	return extension === '.xlsx' ? prepareWorkbook(data) : textResult(paragraphs);
+}
+
+export async function prepareDocument(path, data) {
+	if (data.subarray(0, 5).toString() === '%PDF-') {
+		return { kind: 'pdf', originalPages: countPdfPages(data), data };
+	}
+	const ext = extname(path).toLowerCase();
+	if (ext === '.docx' || ext === '.xlsx') return prepareOffice(data, ext);
+	if (ext === '.txt') return textResult([decodeText(data)]);
+	throw new Error('Не поддерживается подготовка файла ' + path);
+}

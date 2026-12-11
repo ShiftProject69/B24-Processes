@@ -1,4 +1,4 @@
-import { countPdfPages } from '../../shared/pdf/pages.js';
+import { prepareDocument } from './prepare.js';
 import { buildInventory } from './inventory.js';
 
 const invoiceKinds = ['invoice', 'bill', 'pro_forma'];
@@ -96,7 +96,7 @@ function classificationRun({ model, createResponse }) {
 		files.push(file);
 		try {
 			if (data.subarray(0, 5).toString() !== '%PDF-') throw new ReviewRequired('Для этого формата не определена пагинация');
-			file.originalPages = countPdfPages(data);
+			file.originalPages = (await prepareDocument(row.path, data)).originalPages;
 			if (seen.has(row.sha256)) throw new ReviewRequired('Совпадение содержимого с позицией ' + seen.get(row.sha256));
 			seen.set(row.sha256, row.position);
 			Object.assign(file, await classifyPdf(data, file, model, createResponse));
