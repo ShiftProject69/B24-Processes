@@ -1,3 +1,4 @@
+import { pdfByteLimit, pdfRanges } from './pdf-ranges.js';
 import { prepareDocument } from './prepare.js';
 import { buildInventory } from './inventory.js';
 
@@ -69,7 +70,7 @@ export function calculateTariff(documents, pageCount, sharedTextPages = false) {
 	return results.map(doc => ({ ...doc, units: doc.lines.reduce((sum, line) => sum + line.units, 0) }));
 }
 
-async function classifyDocument(prepared, file, model, createResponse) {
+async function requestClassification(prepared, file, model, createResponse) {
 	const text = prepared.kind === 'text';
 	let content;
 	if (text) {
@@ -87,7 +88,6 @@ async function classifyDocument(prepared, file, model, createResponse) {
 		];
 	} else {
 		const data = prepared.data;
-		if (data.length >= 50_000_000) throw new ReviewRequired('PDF требует анализа диапазонами страниц');
 		content = [
 			{ type: 'input_text', text: 'Число страниц PDF: ' + file.originalPages },
 			{ type: 'input_file', filename: 'document-' + file.position + '.pdf', file_data: 'data:application/pdf;base64,' + data.toString('base64') }
@@ -119,6 +119,38 @@ async function classifyDocument(prepared, file, model, createResponse) {
 	if (answer.issues.length) return { documents: [], units: null, issues: answer.issues };
 	if (file.mailBody && (answer.documents?.length !== 1 || answer.documents[0].kind !== 'other')) {
 		throw new ReviewRequired('Некорректная классификация текста письма');
+	}
+	return answer;
+}
+
+async function classifyDocument(prepared, file, model, createResponse) {
+	const text = prepared.kind === 'text';
+	let answer;
+	if (prepared.kind === 'pdf' && prepared.data.length >= pdfByteLimit) {
+		const merged = [];
+		for await (const { start, length, bytes } of pdfRanges(prepared.data, prepared.originalPages)) {
+			const part = await requestClassification({ kind:'pdf', data:bytes }, { ...file, originalPages:length }, model, createResponse);
+			if (part.issues.length) return part;
+			calculateTariff(part.documents, length);
+			for (const doc of part.documents) {
+				const pages = doc.pages.map(page => ({ ...page, number:start + page.number }));
+				const shared = start > 0 && pages.find(page => page.number === start + 1);
+				if (shared) {
+					const previous = merged.find(item => item.pages.some(page => page.number === shared.number));
+					if (!previous || previous.kind !== doc.kind || previous.currency !== doc.currency ||
+						(previous.currency === null && previous.pages.find(page => page.number === shared.number).language !== shared.language)) {
+						throw new ReviewRequired('Расходится классификация на общей странице ' + shared.number);
+					}
+					previous.pages.push(...pages.filter(page => page.number !== shared.number));
+				} else {
+					merged.push({ ...doc, pages });
+				}
+			}
+		}
+		answer = { documents:merged, issues:[] };
+	} else {
+		answer = await requestClassification(prepared, file, model, createResponse);
+		if (answer.issues.length) return answer;
 	}
 	const documents = calculateTariff(answer.documents, text ? prepared.calculatedPages : prepared.originalPages, text);
 	return { documents, units: documents.reduce((n, doc) => n + doc.units, 0), issues: [] };
