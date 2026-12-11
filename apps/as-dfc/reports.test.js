@@ -20,3 +20,34 @@ test('оба рапорта строятся из одного расчёта д
 	await assert.rejects(createReports({ ...result, units: null }));
 	await assert.rejects(createReports({ ...result, units: 10 }));
 });
+
+test('500 знаков договора и 500 знаков выписки на двух листах: одна страница по высшей ставке', async () => {
+	const source = new ExcelJS.Workbook();
+	const contract = 'Umowa stron. '.repeat(40).slice(0, 500);
+	const statement = 'Wyciąg bankowy. '.repeat(40).slice(0, 500);
+	source.addWorksheet('Umowa').getCell('A1').value = contract;
+	source.addWorksheet('Wyciąg').getCell('A1').value = statement;
+	const file = { id:1, name:'pakiet.xlsx', data:await source.xlsx.writeBuffer() };
+	for (const kinds of [['statement', 'contract'], ['contract', 'statement']]) {
+		const result = await classifyPackage([file], { model:'test', createResponse:async request => {
+			assert.deepEqual(JSON.parse(request.input[0].content[1].text), [contract + '\n' + statement]);
+			return answer({ documents:kinds.map(kind => ({ kind, currency:null, pages:[{number:1, language:'pl'}] })), issues:[] });
+		}});
+		assert.equal(result.units, 2);
+		const { pdf, xlsx } = await createReports(result);
+		assert.equal(pdf.subarray(0, 5).toString(), '%PDF-');
+		const book = new ExcelJS.Workbook();
+		await book.xlsx.load(xlsx);
+		assert.equal(book.worksheets[0].getCell('B5').result, 2);
+		const registry = book.getWorksheet('Pliki - Files');
+		assert.equal(registry.getCell('E2').value, 1000);
+		assert.equal(registry.getCell('F2').value, 1);
+		const detail = book.getWorksheet('Obliczenia - Calculation');
+		for (const [i,kind] of kinds.entries()) {
+			const row = detail.getRow(i + 2);
+			assert.equal(row.getCell(4).value, '1');
+			assert.equal(row.getCell(6).value, kind === 'contract' ? 1 : 0);
+			assert.equal(row.getCell(7).value, kind === 'contract' ? 2 : 1);
+		}
+	}
+});
