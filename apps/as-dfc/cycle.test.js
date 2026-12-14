@@ -46,6 +46,12 @@ function pilot(interrupt, review = false, classifier, validateInventory, sample)
 		if (Array.isArray(value)) {
 			assert.deepEqual(value.slice(0, -1), card[field].map(({ id }) => ({ id })));
 			const [name, encoded] = value.at(-1);
+			if (interrupt === 'before-xlsx' && field === reportField && name.endsWith('.xlsx')) {
+				interrupt = null;
+				offline = true;
+				events.push('xlsx-rejected');
+				throw new Error('test outage before workbook storage');
+			}
 			const id = files.size + 1;
 			files.set(id, { name, data: Buffer.from(encoded, 'base64') });
 			card[field].push(ref(id));
@@ -132,22 +138,57 @@ test('от HTTP-вебхука до второй стадии после пот�
 	assert.equal(p.events.length, 10);
 });
 
+async function manualTrigger(queue) {
+	const server = webhookServer({ queue, secret:'test' });
+	server.listen(0, '127.0.0.1');
+	await once(server, 'listening');
+	try {
+		const response = await fetch('http://127.0.0.1:' + server.address().port + '/webhooks/as-dfc?id=7',
+			{ method:'POST', headers:{ Authorization:'Bearer test' } });
+		assert.equal(response.status, 202);
+		await queue.whenIdle();
+	} finally {
+		await new Promise(resolve => server.close(resolve));
+	}
+}
+
+test('обрыв до сохранения Excel: повторный вебхук повторяет классификацию без дублей файлов', async () => {
+	const p = pilot('before-xlsx');
+	p.card.ufCrm233ShiftIntakeState = 10323;
+	await manualTrigger(p.queue({}));
+	assert.equal(p.errors.length, 1);
+	assert.deepEqual(p.events, [archiveField, archiveField, documentField, documentField, 'AI', 'AI', 'xlsx-rejected']);
+	assert.equal(p.card.stageId, start);
+	assert.equal(p.card[unitsField], null);
+	assert.deepEqual(p.card[reportField], []);
+	const archives = structuredClone(p.card[archiveField]);
+	const documents = structuredClone(p.card[documentField]);
+	const before = p.events.length;
+
+	p.reconnect();
+	const restarted = p.queue({});
+	await restarted.poll();
+	await restarted.whenIdle();
+	assert.equal(p.events.length, before);
+	await manualTrigger(restarted);
+	assert.deepEqual(p.events.slice(before), ['AI', 'AI', 'xlsx', 'pdf', unitsField, 'stageId']);
+	assert.deepEqual(p.card[archiveField], archives);
+	assert.deepEqual(p.card[documentField], documents);
+	assert.equal(p.card[reportField].length, 2);
+	assert.equal(p.card[unitsField], 9);
+	assert.equal(p.card.stageId, nextStage);
+
+	const completed = structuredClone(p.card);
+	const events = p.events.slice();
+	await manualTrigger(restarted);
+	assert.deepEqual(p.card, completed);
+	assert.deepEqual(p.events, events);
+	assert.equal(p.errors.length, 1);
+});
+
 test('ручной вебхук восстанавливает сохранённый Excel после перезапуска без списка ID', async () => {
 	const p = pilot('xlsx');
 	p.card.ufCrm233ShiftIntakeState = 10323;
-	async function manualTrigger(queue) {
-		const server = webhookServer({ queue, secret:'test' });
-		server.listen(0, '127.0.0.1');
-		await once(server, 'listening');
-		try {
-			const response = await fetch('http://127.0.0.1:' + server.address().port + '/webhooks/as-dfc?id=7',
-				{ method:'POST', headers:{ Authorization:'Bearer test' } });
-			assert.equal(response.status, 202);
-			await queue.whenIdle();
-		} finally {
-			await new Promise(resolve => server.close(resolve));
-		}
-	}
 	await manualTrigger(p.queue({}));
 	assert.equal(p.errors.length, 1);
 	assert.equal(p.card.stageId, start);
