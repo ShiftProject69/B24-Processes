@@ -4,6 +4,7 @@ import { createProcessingQueue } from './processing-queue.js';
 import { startPolling } from './queue.js';
 import { webhookServer } from './webhook.js';
 import { verifyDatabase, queuePool } from './database.js';
+import { startCleanup } from './cleanup.js';
 import { createJobStore } from './jobs.js';
 import { verifySchema } from './schema.js';
 import { pilotOptions } from './pilot-mode.js';
@@ -29,8 +30,10 @@ const queue = createProcessingQueue({
 const server = webhookServer({ queue, secret: process.env.AS_DFC_WEBHOOK_SECRET });
 server.listen(Number(process.env.AS_DFC_PORT || 3013), '127.0.0.1', () => {
 	const timer = startPolling(queue);
+	const cleanupTimer = pool && startCleanup(pool);
 	server.once('close', () => {
 		clearInterval(timer);
+		if (cleanupTimer) clearInterval(cleanupTimer);
 		void pool?.end();
 	});
 });

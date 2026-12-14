@@ -14,6 +14,8 @@ export function createJobStore(pool) {
 			try {
 				await db.query('BEGIN');
 				await db.query('SET LOCAL statement_timeout = 4000');
+				// Wait for any in-flight cleanup before deciding whether the webhook needs a new row.
+				await db.query('SELECT id FROM as_dfc.jobs WHERE card_id = $1 FOR UPDATE', [id]);
 				await db.query(`DELETE FROM as_dfc.jobs WHERE card_id = $1 AND
 					pg_try_advisory_xact_lock(-$1::bigint) AND
 					((status IN ('interrupted','active') AND last_progress_at <= now() - interval '72 hours')
