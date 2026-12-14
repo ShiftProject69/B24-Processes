@@ -15,6 +15,13 @@ export function isAdditionalArchive(data, path) {
 let api;
 async function loadApi() {
 	const { default: koffi } = await import('koffi');
+	// Linux Node starts with LC_CTYPE=C even when LANG is UTF-8. libarchive
+	// uses LC_CTYPE to decode TAR paths before returning them as UTF-8.
+	if (process.platform === 'linux') {
+		const setLocale = koffi.load('libc.so.6').func('str setlocale(int, str)');
+		const LC_CTYPE = 0;
+		if (!setLocale(LC_CTYPE, 'C.UTF-8')) throw new Error('Для распаковки требуется локаль C.UTF-8');
+	}
 	const lib = koffi.load(process.platform === 'darwin' ? '/usr/lib/libarchive.dylib' : 'libarchive.so.13');
 	const bind = (name, result, args) => lib.func(name, result, args);
 	return {
