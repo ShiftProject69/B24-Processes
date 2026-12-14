@@ -1,3 +1,4 @@
+import { atStage } from './diagnostics.js';
 import { createHash } from 'node:crypto';
 import { extname } from 'node:path/posix';
 import { buffer } from 'node:stream/consumers';
@@ -54,12 +55,14 @@ export function createFileUploader({ client, readFile, zipField, partLimit, vali
 		const { ensureFile, checkFields } = verifiedFiles({ client, readFile, destinations, initial, target, read, checkCard, reconcileDelayMs });
 
 		async function* attachments() {
-			for (const file of files(initial, sourceField)) {
-				const attachment = await readFile(file);
+			for (const [index, file] of files(initial, sourceField).entries()) {
+				const attachment = await atStage('DOWNLOAD', () => readFile(file),
+					{ scope:'source', position:index + 1, code:'DOWNLOAD_FAILED' });
 				yield { ...attachment, id: file.id };
 			}
 		}
-		const { parts, inventory } = await buildZipParts(attachments(), partLimit, { planOnly: true });
+		const { parts, inventory } = await atStage('INVENTORY',
+			() => buildZipParts(attachments(), partLimit, { planOnly: true }), { code:'INPUT_INVALID', review:true });
 		if (!inventory.length) throw new Error('Пустая опись');
 		validateInventory?.(inventory);
 		await progress?.inventory(inventory, parts);
@@ -78,7 +81,8 @@ export function createFileUploader({ client, readFile, zipField, partLimit, vali
 			const name = 'DFC-' + id + '-' + fingerprint + '-' + part.name;
 			const hash = digest(part.data);
 			hashes.set(part.name, hash);
-			const fileId = await ensureFile(zipField, name, part.data, hash, !finished);
+			const fileId = await atStage('UPLOAD_ZIP', () => ensureFile(zipField, name, part.data, hash, !finished),
+				{ scope:'archive', position:confirmed.length + 1, code:'ZIP_NOT_CONFIRMED' });
 			await progress?.uploaded(true, confirmed.length + 1, fileId);
 			confirmed.push({ part: part.name, name, fileId });
 		}
@@ -90,8 +94,9 @@ export function createFileUploader({ client, readFile, zipField, partLimit, vali
 		checkFields(current);
 		const refs = new Map(files(current, zipField).map(file => [String(file.id), file]));
 		let index = 0;
-		for (const { part, fileId } of confirmed) {
-			const archived = single || (await readFile(refs.get(String(fileId)))).data;
+		for (const [indexPart, { part, fileId }] of confirmed.entries()) {
+			const archived = single || (await atStage('READ_ZIP', () => readFile(refs.get(String(fileId))),
+				{ scope:'archive', position:indexPart + 1, code:'DOWNLOAD_FAILED' })).data;
 			if (!single && digest(archived) !== hashes.get(part)) throw new Error('Изменился подтверждённый ZIP');
 			const zip = await yauzl.fromBufferPromise(archived);
 			try {
@@ -100,7 +105,9 @@ export function createFileUploader({ client, readFile, zipField, partLimit, vali
 					const data = await buffer(await zip.openReadStreamPromise(entry));
 					if (row?.part !== part || row.path !== entry.fileName ||
 						data.length !== row.size || digest(data) !== row.sha256) throw new Error('ZIP расходится с описью');
-					row.fileId = await ensureFile(documentField, documentName(row), data, row.sha256, !finished);
+					row.fileId = await atStage('UPLOAD_DOCUMENT',
+						() => ensureFile(documentField, documentName(row), data, row.sha256, !finished),
+						{ scope:'document', position:row.position, code:'DOCUMENT_NOT_CONFIRMED' });
 					await progress?.uploaded(false, row.position, row.fileId);
 				}
 			} finally {

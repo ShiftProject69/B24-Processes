@@ -1,3 +1,4 @@
+import { atStage, ReviewRequired } from './diagnostics.js';
 import { imageRanges } from './images.js';
 import { pdfByteLimit, pdfRanges } from './pdf-ranges.js';
 import { prepareDocument } from './prepare.js';
@@ -21,8 +22,6 @@ const schema = object({
 	})),
 	issues: array({ type: 'string' })
 });
-
-class ReviewRequired extends Error {}
 
 export function calculateTariff(documents, pageCount, sharedTextPages = false) {
 	if (!Array.isArray(documents) || !documents.length) throw new ReviewRequired('Не выделены документы');
@@ -183,7 +182,7 @@ async function classifyDocument(prepared, file, model, createResponse, progress)
 }
 
 // The caller supplies the Responses API transport. The local pilot supplies only a test double.
-function classificationRun({ model, createResponse, progress }) {
+function classificationRun({ model, createResponse, progress, stopOnReview }) {
 	if (!model || typeof createResponse !== 'function') throw new Error('Требуются модель и клиент классификации');
 	const files = [];
 	let includesImages = false;
@@ -193,8 +192,10 @@ function classificationRun({ model, createResponse, progress }) {
 		try {
 			let prepared;
 			try {
-				prepared = await prepareDocument(row.path, data);
+				prepared = await atStage('PREPARE', () => prepareDocument(row.path, data),
+					{ scope:'document', position:row.position, code:'DOCUMENT_UNREADABLE', review:true });
 			} catch (error) {
+				if (stopOnReview) throw error;
 				throw new ReviewRequired(error.message);
 			}
 			file.originalPages = prepared.originalPages;
@@ -203,9 +204,16 @@ function classificationRun({ model, createResponse, progress }) {
 				file.characters = prepared.characters;
 				file.calculatedPages = prepared.calculatedPages;
 			}
-			Object.assign(file, await classifyDocument(prepared, file, model, createResponse, progress));
+			const location = { scope:'document', position:row.position };
+			const request = input => atStage('OPENAI', () => createResponse(input),
+				{ ...location, code:'OPENAI_FAILED' });
+			Object.assign(file, await atStage('CLASSIFY', async () => {
+				const result = await classifyDocument(prepared, file, model, request, progress);
+				if (stopOnReview && result.units === null) throw new ReviewRequired('Расчёт требует ручной проверки');
+				return result;
+			}, location));
 		} catch (error) {
-			if (!(error instanceof ReviewRequired)) throw error;
+			if (stopOnReview || !(error instanceof ReviewRequired)) throw error;
 			file.issues.push(error.message);
 		}
 	}

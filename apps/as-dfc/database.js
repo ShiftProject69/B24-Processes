@@ -4,6 +4,8 @@ const columns = {
 	jobs: {
 		id: 'uuid', card_id: 'int8', submission_id: 'varchar', submission_version: 'varchar',
 		source_hash: 'text', status: 'text', step: 'text', error_code: 'varchar', total_units: 'int8',
+		attempt_count: 'int4', failed_at: 'timestamptz', error_stage: 'varchar', error_scope: 'varchar',
+		error_position: 'int4', requires_review: 'bool', next_retry_at: 'timestamptz',
 		created_at: 'timestamptz', last_progress_at: 'timestamptz', completed_at: 'timestamptz'
 	},
 	documents: {

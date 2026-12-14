@@ -49,14 +49,16 @@ export function verifiedFiles({ client, readFile, destinations, initial, target,
 
 		const values = previous.map(file => ({ id: file.id }));
 		values.push([name, data.toString('base64')]);
+		let writeError;
 		try {
 			await client.DoRequest('crm.item.update', { ...target, fields: { [field]: values } });
-		} catch {
+		} catch (error) {
+			writeError = error;
 			await delay(reconcileDelayMs);
 		}
 		const latest = await read();
 		const added = checkFields(latest, field);
-		if (!added) throw new Error('Запись не подтверждена: ' + name);
+		if (!added) throw writeError ?? new Error('Запись не подтверждена: ' + name);
 		const actual = await signature(added);
 		if (actual.name !== name || actual.sha256 !== sha256) throw new Error('Конфликт после загрузки: ' + name);
 		saved.set(field, files(latest, field));

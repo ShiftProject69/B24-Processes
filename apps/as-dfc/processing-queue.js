@@ -25,7 +25,7 @@ export function portalFileReader(portalUrl, fetchClient = fetch) {
 		}
 		const response = await fetchClient(url, { redirect: 'error', signal: AbortSignal.timeout(60000) });
 		try {
-			if (!response.ok || !response.body) throw new Error('Ошибка скачивания файла: ' + response.status);
+			if (!response.ok || !response.body) throw Object.assign(new Error('Ошибка скачивания файла: ' + response.status), { status:response.status });
 			const name = downloadName(file, response.headers.get('content-disposition') || '');
 			const chunks = [];
 			let size = 0;

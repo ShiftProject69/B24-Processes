@@ -6,8 +6,8 @@ const url = 'postgresql://as_dfc_app:fake-password@127.0.0.1:5432/shift_automati
 
 function fixture() {
 	const rows = [
-		['jobs', 'id card_id submission_id submission_version source_hash status step error_code total_units created_at last_progress_at completed_at',
-			'uuid int8 varchar varchar text text text varchar int8 timestamptz timestamptz timestamptz'],
+		['jobs', 'id card_id submission_id submission_version source_hash status step error_code total_units created_at last_progress_at completed_at attempt_count failed_at error_stage error_scope error_position requires_review next_retry_at',
+			'uuid int8 varchar varchar text text text varchar int8 timestamptz timestamptz timestamptz int4 timestamptz varchar varchar int4 bool timestamptz'],
 		['documents', 'id job_id position source_file_id sha256 file_type size_bytes zip_part archive_file_id bitrix_file_id original_pages characters calculated_pages',
 			'uuid uuid int4 int8 bytea varchar int8 int4 int8 int8 int4 int8 int4'],
 		['classifications', 'document_id page_from page_to document_no page_no kind currency language model prompt_version tariff_version tariff_units created_at',
@@ -64,6 +64,7 @@ test('при ошибке подключения или запроса секр�
 
 test('диагностика указывает недостающую таблицу, колонку или неверный тип', async () => {
 	for (const [change, message] of [
+		[rows => delete rows[0].columns.next_retry_at, /jobs.next_retry_at/],
 		[rows => rows.pop(), /отсутствует таблица as_dfc.classifications/],
 		[rows => delete rows[0].columns.status, /jobs.status.*нет колонки/],
 		[rows => { rows[1].columns.sha256 = 'text'; }, /documents.sha256.*bytea/]

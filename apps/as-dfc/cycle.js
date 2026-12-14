@@ -1,3 +1,4 @@
+import { atStage } from './diagnostics.js';
 import { createHash } from 'node:crypto';
 import { isReady, stageId, nextStage } from './queue.js';
 import { documentField, sourceVersion } from './upload.js';
@@ -11,7 +12,7 @@ export function createCycle({ client, readFile, upload, classification, reconcil
 	if (!model || typeof createResponse !== 'function') throw new Error('Для полного цикла требуется клиент классификации');
 	const publish = createPublisher({ client, readFile, reconcileDelayMs });
 	return async (id, job) => {
-		const uploaded = await upload(id, job);
+		const uploaded = await atStage('UPLOAD', () => upload(id, job));
 		const stage = job?.finished ? nextStage : stageId;
 		async function currentCard() {
 			const { result: { item } } = await client.DoRequest('crm.item.get', { entityTypeId: 1134, id });
@@ -34,17 +35,18 @@ export function createCycle({ client, readFile, upload, classification, reconcil
 		if (!result) {
 			const byId = new Map(files(current, documentField).map(f => [String(f.id), f]));
 			result = await classifyInventory(uploaded.inventory, async row => {
-				const { data } = await readFile(byId.get(String(row.fileId)));
+				const { data } = await atStage('READ_DOCUMENT', () => readFile(byId.get(String(row.fileId))),
+					{ scope:'document', position:row.position, code:'DOWNLOAD_FAILED' });
 				if (data.length !== row.size || createHash('sha256').update(data).digest('hex') !== row.sha256) {
 					throw new Error('Файл для классификации расходится с описью');
 				}
 				return data;
-			}, { model, progress: job?.progress, createResponse: async request => {
+			}, { model, stopOnReview:true, progress: job?.progress, createResponse: async request => {
 				await currentCard();
 				return createResponse(request);
 			} });
 		}
 		if (result.units === null) throw new Error('Расчёт требует ручной проверки');
-		return publish(id, uploaded, result);
+		return atStage('PUBLISH', () => publish(id, uploaded, result), { code:'PUBLICATION_FAILED' });
 	};
 }

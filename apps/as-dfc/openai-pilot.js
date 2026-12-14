@@ -26,7 +26,7 @@ export function openAIPilot(env, fetchClient = fetch) {
 					headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
 					body: JSON.stringify(request)
 				});
-				if (!response.ok) throw new Error('OpenAI Responses API: HTTP ' + response.status);
+				if (!response.ok) throw Object.assign(new Error('OpenAI Responses API: HTTP ' + response.status), { status:response.status });
 				return response.json();
 			}
 		}

@@ -1,3 +1,4 @@
+import { atStage } from './diagnostics.js';
 import { createHash } from 'node:crypto';
 import { crc32, gunzip } from 'node:zlib';
 import { promisify } from 'node:util';
@@ -134,7 +135,8 @@ export async function buildInventory(attachments, options = {}) {
 		const row = { position: inventory.length + 1, sourceId, path, ...(mailBody ? { mailBody:true } : {}), size: data.length,
 			sha256: createHash('sha256').update(data).digest('hex') };
 		inventory.push(row);
-		if (options.onDocument) await options.onDocument(row, data);
+		if (options.onDocument) await atStage('DOCUMENT', () => options.onDocument(row, data),
+			{ scope:'document', position:row.position });
 	}
 
 	let source = 0;
@@ -144,8 +146,12 @@ export async function buildInventory(attachments, options = {}) {
 		const path = String(++source).padStart(4, '0') + '/' + name;
 		if (++count > maxEntries) throw new Error('Превышен лимит записей: ' + path);
 		inputBytes += data.length;
-		if (inputBytes > maxInputBytes) throw new Error('Превышен лимит входных байтов: ' + path);
-		await visit(data, path, id, 0);
+		const mail = /\.(eml|msg)$/i.test(name);
+		const archive = /\.zip$/i.test(name) || isAdditionalArchive(data, name);
+		await atStage('INVENTORY', async () => {
+			if (inputBytes > maxInputBytes) throw new Error('Превышен лимит входных байтов: ' + path);
+			await visit(data, path, id, 0);
+		}, { scope:'source', position:source, review:true, code:mail ? 'MAIL_INVALID' : archive ? 'ARCHIVE_INVALID' : 'INPUT_INVALID' });
 	}
 	return inventory;
 }
