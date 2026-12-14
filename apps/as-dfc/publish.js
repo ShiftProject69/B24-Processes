@@ -1,7 +1,8 @@
+import { ruleVersions } from './classify.js';
 import { createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createReports } from './reports.js';
-import { sourceVersion, documentField, archiveField } from './upload.js';
+import { sourceVersion, sourceField, documentField, archiveField } from './upload.js';
 import { files, verifiedFiles } from './verified-files.js';
 import { isReady, nextStage } from './queue.js';
 
@@ -12,6 +13,16 @@ const digest = data => createHash('sha256').update(data).digest('hex');
 
 export function reportPrefix(id, version) {
 	return 'DFC-' + id + '-' + digest(version).slice(0, 16);
+}
+
+export function reportContext(id, item) {
+	return {
+		cardId: String(id),
+		shiftVersion: String(item.ufCrm233ShiftReportVersion ?? '').trim() || '—',
+		fingerprint: digest(sourceVersion(item)),
+		tariff: ruleVersions.tariff,
+		attachments: files(item, sourceField).length
+	};
 }
 
 export function checkUploadedFiles(item, uploaded) {
@@ -49,7 +60,13 @@ export function createPublisher({ client, readFile, reconcileDelayMs = 1000 }) {
 		checkCard(initial);
 		const reportDate = new Date(initial.ufCrm233ShiftSubmittedAt || initial.createdTime);
 		if (!Number.isFinite(reportDate.getTime())) throw new Error('Не определена дата отправки или создания карточки');
-		const reports = await createReports(result, reportDate);
+		const metadata = reportContext(id, initial);
+		const context = result.context === undefined ? metadata : result.context;
+		// SHIFT version is descriptive. Restore its original snapshot even if populated later.
+		if (context && ['cardId', 'fingerprint', 'tariff', 'attachments'].some(key => context[key] !== metadata[key])) {
+			throw new Error('Сводка рапорта расходится с карточкой или тарифом');
+		}
+		const reports = await createReports(result, reportDate, context);
 		const prefix = reportPrefix(id, uploaded.version);
 		const writer = verifiedFiles({ client, readFile, destinations: [reportField], initial, target, read, checkCard, reconcileDelayMs });
 		const hasTotal = item => {

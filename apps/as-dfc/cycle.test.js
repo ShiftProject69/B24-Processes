@@ -123,6 +123,7 @@ test('от HTTP-вебхука до второй стадии после пот�
 	const [xlsx,pdf] = p.card[reportField].map(({ id }) => p.files.get(id));
 	const workbook = new ExcelJS.Workbook();
 	await workbook.xlsx.load(xlsx.data);
+	assert.equal(workbook.worksheets[0].getCell('B7').value, '—');
 	const total = workbook.worksheets[0].getCell('B5').result;
 	assert.equal(total, p.card[unitsField]);
 	assert.equal(pdf.data.subarray(0, 5).toString(), '%PDF-');
@@ -432,4 +433,55 @@ test('с сохранёнными диапазонами до Excel обрыв �
 	assert.deepEqual(p.events.slice(before), ['xlsx','pdf',unitsField,'stageId']);
 	assert.equal(job.units, 9);
 	assert.equal(p.events.filter(e => e === 'AI').length, 2);
+});
+
+test('сводка карточки: один ZIP и один PDF дают три позиции, шесть страниц и семь единиц', async () => {
+	const { PDFDocument } = await import('pdf-lib');
+	const { default:yazl } = await import('yazl');
+	const { buffer } = await import('node:stream/consumers');
+	const { createHash } = await import('node:crypto');
+	const { ruleVersions } = await import('./classify.js');
+	async function pdf(n) {
+		const doc = await PDFDocument.create();
+		for (let i=0; i<n; i++) doc.addPage();
+		return Buffer.from(await doc.save());
+	}
+	const zip = new yazl.ZipFile();
+	zip.addBuffer(invoice, 'Faktury/FV-18.pdf');
+	zip.addBuffer(await pdf(2), 'Umowy/Umowa.pdf');
+	zip.end();
+	const inputs = [{ name:'Grudzień.zip', data:await buffer(zip.outputStream) },
+		{ name:'Wyciąg.pdf', data:await pdf(1) }];
+	const replies = [invoiceDoc,
+		{ kind:'contract', currency:null, pages:[{number:1,language:'pl'},{number:2,language:'pl'}] },
+		{ kind:'statement', currency:null, pages:[{number:1,language:'pl'}] }];
+	const p = pilot('xlsx', false, {
+		createResponse:async () => answer({ documents:[replies.shift()], issues:[] })
+	}, undefined, { inputs, documentCount:3 });
+	p.card.ufCrm233ShiftIntakeState = 10323;
+	p.card.ufCrm233ShiftReportVersion = 3;
+	const queue = p.queue();
+	await queue.poll();
+	await queue.whenIdle();
+	assert.equal(p.events.at(-1), 'xlsx');
+	p.card.ufCrm233ShiftReportVersion = 4;
+	p.reconnect();
+	const retry = p.queue();
+	await retry.poll();
+	await retry.whenIdle();
+	assert.equal(p.events.filter(e => e === 'AI').length, 3);
+	assert.equal(p.card[unitsField], 7);
+	assert.equal(p.card.stageId, nextStage);
+	const [xlsx, report] = p.card[reportField].map(r => p.files.get(r.id).data);
+	const book = new ExcelJS.Workbook();
+	await book.xlsx.load(xlsx);
+	const sheet = book.worksheets[0];
+	assert.deepEqual([sheet.getCell('B2').value, sheet.getCell('B3').value, sheet.getCell('B4').result, sheet.getCell('B5').result], [3,3,6,7]);
+	const hash = createHash('sha256').update(JSON.stringify(['1','2'])).digest('hex');
+	assert.deepEqual([6,7,8,9,10].map(i => sheet.getCell('B'+i).value), ['7','3',hash,ruleVersions.tariff,2]);
+	const inventory = await buildInventory(inputs.map((file,i) => ({...file,id:i+1})));
+	const restored = await readReportCalculation(xlsx, inventory);
+	const regenerated = await createReports(restored, book.created);
+	assert.deepEqual(regenerated.pdf, report);
+	assert.deepEqual(regenerated.xlsx, xlsx);
 });

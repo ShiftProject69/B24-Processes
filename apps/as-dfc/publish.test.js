@@ -92,3 +92,14 @@ test('потеря одного ответа на каждой операции 
 	assert.deepEqual(await run(), { stageId: nextStage, units: 9 });
 	assert.deepEqual(api.writes, ['xlsx', 'pdf', unitsField, 'stageId']);
 });
+
+test('сводка из другой карточки, отправки или версии тарифа блокирует публикацию', async () => {
+	const { reportContext } = await import('./publish.js');
+	const { api, uploaded } = await setup();
+	const context = reportContext(7, api.card);
+	for (const change of [{ cardId:'8' }, { attachments:3 }, { fingerprint:'0'.repeat(64) }, { tariff:'old' }]) {
+		await assert.rejects(createPublisher({ client:api, readFile:api.readFile })(7, uploaded,
+			{ ...result, context:{ ...context, ...change } }), /Сводка/);
+	}
+	assert.deepEqual(api.writes, []);
+});

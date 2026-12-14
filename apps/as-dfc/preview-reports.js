@@ -1,3 +1,5 @@
+import { reportContext } from './publish.js';
+import { sourceField } from './upload.js';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { invoice, mixed, invoiceDoc, mixedDocs, answer } from './fixtures/classification.js';
@@ -11,7 +13,8 @@ const responses = [[invoiceDoc], mixedDocs];
 const result = await classifyPackage(attachments, {
 	model: 'test', createResponse: async () => answer({ documents: responses.shift(), issues: [] })
 });
-const { pdf, xlsx } = await createReports(result);
+const { pdf, xlsx } = await createReports(result, new Date(),
+	reportContext(7, { [sourceField]: attachments, ufCrm233ShiftReportVersion: 1 }));
 await mkdir(directory, { mode: 0o700 });
 await writeFile(join(directory, 'AS-DFC-report.pdf'), pdf);
 await writeFile(join(directory, 'AS-DFC-report.xlsx'), xlsx);
