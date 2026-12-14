@@ -3,7 +3,8 @@ import BitrixClient from '../../shared/bitrix/client.js';
 import { createProcessingQueue } from './processing-queue.js';
 import { startPolling } from './queue.js';
 import { webhookServer } from './webhook.js';
-import { verifyDatabase } from './database.js';
+import { verifyDatabase, queuePool } from './database.js';
+import { createJobStore } from './jobs.js';
 import { verifySchema } from './schema.js';
 import { pilotOptions } from './pilot-mode.js';
 
@@ -16,7 +17,10 @@ const fetchClient = options.classification && options.classification.model !== '
 	: fetch;
 const client = new BitrixClient({ ...config, fetchClient });
 await verifySchema(client);
+// Diagnostic and upload-only modes never claim full-cycle jobs.
+const pool = options.write && options.classification ? queuePool(process.env.AS_DFC_DATABASE_URL) : null;
 const queue = createProcessingQueue({
+	jobs: pool && createJobStore(pool),
 	fetchClient,
 	client,
 	portalUrl: config.portalUrl,
@@ -25,5 +29,8 @@ const queue = createProcessingQueue({
 const server = webhookServer({ queue, secret: process.env.AS_DFC_WEBHOOK_SECRET });
 server.listen(Number(process.env.AS_DFC_PORT || 3013), '127.0.0.1', () => {
 	const timer = startPolling(queue);
-	server.once('close', () => clearInterval(timer));
+	server.once('close', () => {
+		clearInterval(timer);
+		void pool?.end();
+	});
 });

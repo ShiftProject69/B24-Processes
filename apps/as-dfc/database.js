@@ -1,4 +1,4 @@
-import { Client } from 'pg';
+import { Client, Pool } from 'pg';
 
 const columns = {
 	jobs: {
@@ -43,6 +43,12 @@ function settings(value) {
 		url.username !== 'as_dfc_app' || !url.password || url.pathname !== '/shift_automation' ||
 		url.search || url.hash) throw invalid;
 	return { connectionString: value, connectionTimeoutMillis: 5000, query_timeout: 5000 };
+}
+
+export function queuePool(value) {
+	const pool = new Pool({ ...settings(value), max: 4 });
+	pool.on('error', () => console.error('AS:DFC: ошибка подключения к очереди'));
+	return pool;
 }
 
 export async function verifyDatabase(value, ClientClass = Client) {

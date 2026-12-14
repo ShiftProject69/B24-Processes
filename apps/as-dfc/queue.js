@@ -2,11 +2,13 @@ export const stageId = 'DT1134_395:NEW';
 export const statusField = 'ufCrm233ShiftIntakeState';
 const select = ['id', 'categoryId', 'stageId', statusField];
 
-export function isReady(item) {
-	return item?.stageId === stageId && Number(item.categoryId) === 395 && String(item[statusField]) === '10323';
+export const nextStage = 'DT1134_395:UC_CCDW7E';
+
+export function isReady(item, expectedStage = stageId) {
+	return item?.stageId === expectedStage && Number(item.categoryId) === 395 && String(item[statusField]) === '10323';
 }
 
-export function createQueue({ client, ids, onReady, onError = step => console.error('AS:DFC failed', step) }) {
+export function createQueue({ client, ids, jobs, runJob, onReady, onError = step => console.error('AS:DFC failed', step) }) {
 	const allowed = ids ? new Set(ids) : null;
 	const waiting = new Set();
 	const pending = new Set();
@@ -23,6 +25,10 @@ export function createQueue({ client, ids, onReady, onError = step => console.er
 		try {
 			for (const id of pending) {
 				try {
+					if (jobs) {
+						await runJob(id);
+						continue;
+					}
 					const page = await list({ id });
 					const item = page.result.items.find(row => Number(row.id) === id);
 					if (isReady(item)) {
@@ -42,15 +48,33 @@ export function createQueue({ client, ids, onReady, onError = step => console.er
 		}
 	}
 
-	function enqueue(id) {
+	function schedule(id) {
 		if (!Number.isSafeInteger(id) || id < 1 || (allowed && !allowed.has(id))) return false;
-		if (!allowed) waiting.add(id);
+		if (!allowed && !jobs) waiting.add(id);
 		pending.add(id);
 		if (!working) idle = drain();
 		return true;
 	}
 
+	function enqueue(id) {
+		if (!jobs) return schedule(id);
+		if (!Number.isSafeInteger(id) || id < 1) return false;
+		return jobs.accept(id).then(() => schedule(id));
+	}
+
 	async function poll() {
+		if (jobs) {
+			if (polling) return;
+			polling = true;
+			try {
+				for (const id of await jobs.pending()) schedule(id);
+			} catch {
+				onError('read-jobs');
+			} finally {
+				polling = false;
+			}
+			return;
+		}
 		if (!allowed) {
 			for (const id of waiting) enqueue(id);
 			return;

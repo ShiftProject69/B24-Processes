@@ -4,7 +4,7 @@ import { timingSafeEqual } from 'node:crypto';
 export function webhookServer({ secret, queue }) {
 	if (!secret) throw new Error('Заполните AS_DFC_WEBHOOK_SECRET.');
 	const expected = Buffer.from(secret);
-	return createServer((req, res) => {
+	return createServer(async (req, res) => {
 		req.resume();
 		const reply = status => { res.writeHead(status, { 'Cache-Control': 'no-store' }); res.end(); };
 		let url;
@@ -21,6 +21,10 @@ export function webhookServer({ secret, queue }) {
 		if (key.length !== expected.length || !timingSafeEqual(key, expected)) return reply(403);
 		const id = url.searchParams.get('id');
 		if (!/^[1-9]\d*$/.test(id || '') || !Number.isSafeInteger(Number(id))) return reply(400);
-		reply(queue.enqueue(Number(id)) ? 202 : 404);
+		try {
+			reply(await queue.enqueue(Number(id)) ? 202 : 404);
+		} catch {
+			reply(503);
+		}
 	});
 }

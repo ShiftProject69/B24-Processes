@@ -3,11 +3,11 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { createReports } from './reports.js';
 import { sourceVersion, documentField, archiveField } from './upload.js';
 import { files, verifiedFiles } from './verified-files.js';
-import { isReady } from './queue.js';
+import { isReady, nextStage } from './queue.js';
 
 export const reportField = 'ufCrm233_1796867043783';
 export const unitsField = 'ufCrm233_1796867065682';
-export const nextStage = 'DT1134_395:UC_CCDW7E';
+export { nextStage };
 const digest = data => createHash('sha256').update(data).digest('hex');
 
 export function reportPrefix(id, version) {
@@ -29,6 +29,7 @@ export function createPublisher({ client, readFile, reconcileDelayMs = 1000 }) {
 		const read = async () => (await client.DoRequest('crm.item.get', target)).result.item;
 		const initial = await read();
 		const finished = initial.stageId === nextStage;
+		if (uploaded.verifyOnly && !finished) throw new Error('Стадия изменилась во время сверки');
 		let allowNextStage = finished;
 
 		if (String(uploaded.cardId) !== String(id) || !uploaded.parts.length || !uploaded.inventory.length ||

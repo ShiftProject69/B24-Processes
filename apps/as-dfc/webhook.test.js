@@ -27,3 +27,25 @@ test('вебхук принимает авторизованный POST для I
 	}
 	assert.deepEqual(submitted, [2, 1, 1, 1]);
 });
+
+test('вебхук ждёт подтверждения записи, при отказе базы отвечает 503', async t => {
+	const { promise, resolve } = Promise.withResolvers();
+	const entered = Promise.withResolvers();
+	const server = webhookServer({ secret: 'test', queue: { async enqueue(id) {
+		if (id === 2) throw new Error('test outage');
+		entered.resolve();
+		await promise;
+		return true;
+	} } });
+	server.listen(0, '127.0.0.1');
+	await once(server, 'listening');
+	t.after(() => new Promise(done => server.close(done)));
+	const url = 'http://127.0.0.1:' + server.address().port + '/webhooks/as-dfc?key=test&id=';
+	let answered = false;
+	const pending = fetch(url + 1).then(response => { answered = true; return response.status; });
+	await entered.promise;
+	assert.equal((await fetch(url + 2)).status, 503);
+	assert.equal(answered, false);
+	resolve();
+	assert.equal(await pending, 202);
+});

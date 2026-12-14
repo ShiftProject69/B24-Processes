@@ -1,4 +1,5 @@
 import { inventoryByteLimit } from './inventory.js';
+import { processJob } from './jobs.js';
 import { createQueue } from './queue.js';
 import { createCycle } from './cycle.js';
 import { createFileUploader, archiveField } from './upload.js';
@@ -40,12 +41,14 @@ export function portalFileReader(portalUrl, fetchClient = fetch) {
 	};
 }
 
-export function createProcessingQueue({ client, ids, write = false, portalUrl, fetchClient, partLimit, reconcileDelayMs, onError, classification, validateInventory }) {
+export function createProcessingQueue({ client, jobs, ids, write = false, portalUrl, fetchClient, partLimit, reconcileDelayMs, onError, classification, validateInventory }) {
 	let onReady = id => console.log('AS:DFC crm.item.list ready', id);
 	if (write === true) {
 		const readFile = portalFileReader(portalUrl, fetchClient);
 		const upload = createFileUploader({ client, readFile, zipField: archiveField, partLimit, reconcileDelayMs, validateInventory });
 		onReady = classification ? createCycle({ client, readFile, upload, classification, reconcileDelayMs }) : upload;
 	}
-	return createQueue({ client, ids, onReady, onError });
+	if (jobs && (!write || !classification || ids)) throw new Error('Для очереди PostgreSQL нужен полный цикл по вебхуку');
+	return createQueue({ client, ids, onReady, onError, jobs,
+		runJob: id => processJob(jobs, client, id, onReady) });
 }

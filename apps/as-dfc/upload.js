@@ -3,7 +3,7 @@ import { extname } from 'node:path/posix';
 import { buffer } from 'node:stream/consumers';
 import { files, verifiedFiles } from './verified-files.js';
 import yauzl from 'yauzl';
-import { isReady } from './queue.js';
+import { isReady, nextStage, stageId } from './queue.js';
 import { buildZipParts } from './zip-parts.js';
 
 export const archiveField = 'ufCrm233_1796953933415';
@@ -39,15 +39,17 @@ export function createFileUploader({ client, readFile, zipField, partLimit, vali
 	}
 	const active = new Map();
 
-	async function upload(id) {
+	async function upload(id, { version: expected, finished = false } = {}) {
+		const stage = finished ? nextStage : stageId;
 		const target = { entityTypeId: 1134, id };
 		const read = async () => (await client.DoRequest('crm.item.get', target)).result.item;
 		const initial = await read();
-		if (!isReady(initial)) throw new Error('Карточка не готова к загрузке');
+		if (!isReady(initial, stage)) throw new Error('Карточка не готова к загрузке');
 		const version = sourceVersion(initial);
+		if (expected !== undefined && expected !== version) throw new Error('Отправка изменилась');
 		const destinations = [zipField, documentField];
 		function checkCard(item) {
-			if (!isReady(item) || sourceVersion(item) !== version) throw new Error('Стадия, статус или отправка изменились');
+			if (!isReady(item, stage) || sourceVersion(item) !== version) throw new Error('Стадия, статус или отправка изменились');
 		}
 		const { ensureFile, checkFields } = verifiedFiles({ client, readFile, destinations, initial, target, read, checkCard, reconcileDelayMs });
 
@@ -64,7 +66,7 @@ export function createFileUploader({ client, readFile, zipField, partLimit, vali
 		const confirmed = [];
 		for (const part of parts) {
 			const name = 'DFC-' + id + '-' + fingerprint + '-' + part.name;
-			const fileId = await ensureFile(zipField, name, part.data, digest(part.data));
+			const fileId = await ensureFile(zipField, name, part.data, digest(part.data), !finished);
 			confirmed.push({ part: part.name, name, fileId });
 		}
 
@@ -77,7 +79,7 @@ export function createFileUploader({ client, readFile, zipField, partLimit, vali
 					const data = await buffer(await zip.openReadStreamPromise(entry));
 					if (row?.part !== part.name || row.path !== entry.fileName ||
 						data.length !== row.size || digest(data) !== row.sha256) throw new Error('ZIP расходится с описью');
-					row.fileId = await ensureFile(documentField, documentName(row), data, row.sha256);
+					row.fileId = await ensureFile(documentField, documentName(row), data, row.sha256, !finished);
 				}
 			} finally {
 				zip.close();
@@ -85,12 +87,12 @@ export function createFileUploader({ client, readFile, zipField, partLimit, vali
 		}
 		if (index !== inventory.length) throw new Error('Неполная опись ZIP');
 		checkFields(await read());
-		return { cardId: id, version, parts: confirmed, inventory };
+		return { cardId: id, version, parts: confirmed, inventory, verifyOnly: finished };
 	}
 
-	return id => {
+	return (id, job) => {
 		const key = String(id);
-		if (!active.has(key)) active.set(key, upload(id).finally(() => active.delete(key)));
+		if (!active.has(key)) active.set(key, upload(id, job).finally(() => active.delete(key)));
 		return active.get(key);
 	};
 }

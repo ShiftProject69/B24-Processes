@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { isReady } from './queue.js';
+import { isReady, stageId, nextStage } from './queue.js';
 import { documentField, sourceVersion } from './upload.js';
 import { files } from './verified-files.js';
 import { createPublisher, checkUploadedFiles, reportPrefix, reportField } from './publish.js';
@@ -10,11 +10,12 @@ export function createCycle({ client, readFile, upload, classification, reconcil
 	const { model, createResponse } = classification;
 	if (!model || typeof createResponse !== 'function') throw new Error('Для полного цикла требуется клиент классификации');
 	const publish = createPublisher({ client, readFile, reconcileDelayMs });
-	return async id => {
-		const uploaded = await upload(id);
+	return async (id, job) => {
+		const uploaded = await upload(id, job);
+		const stage = job?.finished ? nextStage : stageId;
 		async function currentCard() {
 			const { result: { item } } = await client.DoRequest('crm.item.get', { entityTypeId: 1134, id });
-			if (!isReady(item) || sourceVersion(item) !== uploaded.version) throw new Error('Отправка изменилась');
+			if (!isReady(item, stage) || sourceVersion(item) !== uploaded.version) throw new Error('Отправка изменилась');
 			checkUploadedFiles(item, uploaded);
 			return item;
 		}
@@ -28,6 +29,7 @@ export function createCycle({ client, readFile, upload, classification, reconcil
 			if (result) throw new Error('Несколько рапортов для одной отправки');
 			result = await readReportCalculation(file.data, uploaded.inventory);
 		}
+		if (!result && job?.finished) throw new Error('На второй стадии отсутствует расчёт');
 		if (!result) {
 			const byId = new Map(files(current, documentField).map(f => [String(f.id), f]));
 			result = await classifyInventory(uploaded.inventory, async row => {

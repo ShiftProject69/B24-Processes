@@ -61,8 +61,8 @@ function pilot(interrupt, review = false, classifier, validateInventory, sample)
 		if (interrupt === step) { interrupt = null; offline = true; throw new Error('committed, response lost'); }
 		return { result: { item: structuredClone(card) } };
 	} };
-	function queue({ ids } = { ids:[7] }) {
-		return createProcessingQueue({ client, ids, write: true, portalUrl: 'https://test.invalid',
+	function queue({ ids, jobs } = { ids:[7] }) {
+		return createProcessingQueue({ client, ids, jobs, write: true, portalUrl: 'https://test.invalid',
 			validateInventory, partLimit: sample ? undefined : 1600, reconcileDelayMs: 0, onError: (step, id, error) => errors.push(error || new Error(step)),
 			fetchClient: async url => {
 				assert.equal(url.origin, 'https://test.invalid');
@@ -334,3 +334,49 @@ for (const unknown of [false, true]) {
 		assert.deepEqual((await createReports(restored,book.created)).pdf,pdf);
 	});
 }
+
+test('сохранённый вебхук после перезапуска и потери ответа второй стадии не повторяет записи и ИИ', async () => {
+	const p = pilot('stageId');
+	let job;
+	const jobs = {
+		async accept(id) { job ??= { id, status: 'waiting' }; },
+		async pending() { return job && job.status !== 'completed' ? [job.id] : []; },
+		async run(id, work) {
+			if (!job || job.status === 'completed') return;
+			assert.equal(id, job.id);
+			await work(job, {
+				activate(hash) { Object.assign(job, { status: 'active', source_hash: hash }); },
+				interrupt(code) { Object.assign(job, { status: 'interrupted', code }); },
+				complete(units) { Object.assign(job, { status: 'completed', units }); }
+			});
+		}
+	};
+	const first = p.queue({ jobs });
+	await Promise.all([first.enqueue(7), first.enqueue(7)]);
+	await first.whenIdle();
+	assert.equal(job.status, 'waiting');
+	assert.deepEqual(p.events, []);
+	p.card.ufCrm233ShiftIntakeState = 10323;
+	const second = p.queue({ jobs });
+	await second.poll();
+	await second.whenIdle();
+	assert.equal(p.card.stageId, nextStage);
+	assert.equal(job.status, 'interrupted');
+	assert.equal(p.events.filter(e => e === 'AI').length, 2);
+	const events = [...p.events];
+	p.reconnect();
+	const third = p.queue({ jobs });
+	const total = p.card[unitsField];
+	p.card[unitsField] = total + 1;
+	await third.poll();
+	await third.whenIdle();
+	assert.equal(job.status, 'interrupted');
+	p.card[unitsField] = total;
+	await third.poll();
+	await third.whenIdle();
+	assert.equal(job.status, 'completed', p.errors.at(-1)?.message);
+	assert.equal(job.units, 9);
+	await third.enqueue(7);
+	await third.whenIdle();
+	assert.deepEqual(p.events, events);
+});
