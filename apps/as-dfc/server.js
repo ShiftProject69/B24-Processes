@@ -3,11 +3,12 @@ import BitrixClient from '../../shared/bitrix/client.js';
 import { createProcessingQueue } from './processing-queue.js';
 import { startPolling } from './queue.js';
 import { webhookServer } from './webhook.js';
-
+import { verifyDatabase } from './database.js';
 import { verifySchema } from './schema.js';
 import { pilotOptions } from './pilot-mode.js';
 
 const config = loadBitrixConfig();
+await verifyDatabase(process.env.AS_DFC_DATABASE_URL);
 const options = await pilotOptions(process.env);
 // The 75 MB pilot sends ZIP bytes as base64 to CRM. Allow large transfers on this application only.
 const fetchClient = options.classification && options.classification.model !== 'fixture'
