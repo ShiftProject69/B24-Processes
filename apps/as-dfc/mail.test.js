@@ -1,3 +1,4 @@
+import { crc32 } from 'node:zlib';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { burn } from '@kenjiuno/msgreader/lib/Burner.js';
@@ -14,18 +15,40 @@ function eml() {
 		'Content-Disposition: attachment; filename="faktura.pdf"','Content-Transfer-Encoding: base64','',
 		invoice.toString('base64'),'--x--',''].join('\r\n'));
 }
-function msg() {
+function msg(rtf) {
 	function stream(name, data) {
 		return { name:'__substg1.0_' + name, type:2, length:data.length, binaryProvider:() => Uint8Array.from(data) };
 	}
 	return Buffer.from(burn([
 		{ name:'Root Entry', type:5, length:0, children:[1,2] },
-		stream('1000001F', Buffer.from(body, 'utf16le')),
+		rtf ? stream('10090102', rtf) : stream('1000001F', Buffer.from(body, 'utf16le')),
 		{ name:'__attach_version1.0_#00000000', type:1, length:0, children:[3,4] },
 		stream('3707001F', Buffer.from('faktura.pdf','utf16le')), stream('37010102', invoice)
 	]));
 }
-for (const [ext, make] of [['eml', eml], ['msg', msg]]) {
+function rtfMessage(compressed = false) {
+	const data = Buffer.from('{\\rtf1\\ansi ' + body + '}');
+	const header = Buffer.alloc(16);
+	let payload = data;
+	if (compressed) {
+		// The first six characters reference the preloaded RTF dictionary.
+		const encoded = [1, 0, 4, ...data.subarray(6, 13)];
+		for (let i = 13; i < data.length; i += 8) encoded.push(0, ...data.subarray(i, i + 8));
+		const tail = (data.length - 13) % 8;
+		if (!tail) encoded.push(1);
+		else encoded[encoded.length - tail - 1] = 1 << tail;
+		const end = (207 + data.length) % 4096;
+		encoded.push(end >> 4, (end & 15) << 4);
+		payload = Buffer.from(encoded);
+		header.writeUInt32LE((~crc32(payload, 0xffffffff)) >>> 0, 12);
+	}
+	header.writeUInt32LE(payload.length + 12);
+	header.writeUInt32LE(data.length, 4);
+	header.write(compressed ? 'LZFu' : 'MELA', 8);
+	return msg(Buffer.concat([header, payload]));
+}
+
+for (const [ext, make] of [['eml', eml], ['msg', msg], ['rtf.msg', rtfMessage], ['compressed.msg', () => rtfMessage(true)]]) {
 	test(ext + ' body and invoice each reach tariff and report', async () => {
 		const letter = { id:1, name:'test.' + ext, data:make() };
 		const inventory = await buildInventory([letter]);

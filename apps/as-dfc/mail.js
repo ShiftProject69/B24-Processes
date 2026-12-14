@@ -1,3 +1,4 @@
+import { expandMessageRtf, rtfText } from './rtf.js';
 import PostalMime from 'postal-mime';
 import msgReader from '@kenjiuno/msgreader';
 import { convert } from 'html-to-text';
@@ -19,8 +20,11 @@ export async function readMail(data, path) {
 			const encoding = { 65001:'utf-8', 1200:'utf-16le', 1201:'utf-16be' }[codepage];
 			html = new TextDecoder(encoding || (codepage ? 'windows-' + codepage : 'utf-8'), {fatal:true}).decode(message.html);
 		}
-		const body = message.body?.trim() ? message.body : htmlBody(html);
-		if (!body && message.compressedRtf?.length) throw new Error('Не удалось извлечь текст письма RTF');
+		let body = message.body?.trim() ? message.body : htmlBody(html);
+		if (!body.trim() && message.compressedRtf?.length) {
+			body = (await rtfText(expandMessageRtf(message.compressedRtf))).replace(/\r?\n$/, '');
+			if (!body.trim()) throw new Error('Не удалось извлечь текст письма RTF');
+		}
 		return { body, attachments:(message.attachments || []).map((part, index) => {
 			const attachment = reader.getAttachment(index);
 			if (!attachment?.content) throw new Error('Нет данных вложения MSG');

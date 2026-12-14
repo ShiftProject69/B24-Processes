@@ -1,3 +1,6 @@
+import { legacyOffice } from './legacy-office.js';
+import { openDocument } from './open-document.js';
+import { rtfText } from './rtf.js';
 import { extname } from 'node:path';
 import { buffer } from 'node:stream/consumers';
 import { crc32 } from 'node:zlib';
@@ -121,7 +124,13 @@ async function prepareOffice(data, extension) {
 		for await (const entry of zip.eachEntry()) {
 			size += entry.uncompressedSize;
 			if (size > inventoryByteLimit) throw new Error('Превышен лимит распаковки офисного файла');
-			if (extension === '.xlsx') {
+			if (extension === '.odt' || extension === '.ods') {
+				if (entry.fileName !== 'content.xml') continue;
+				const bytes = await buffer(await zip.openReadStreamPromise(entry));
+				if (main || crc32(bytes) !== entry.crc32) throw new Error('Повреждён OpenDocument');
+				main = true;
+				for (const value of openDocument(decodeText(bytes), xmlParser(), extension, inventoryByteLimit)) paragraphs.push(value);
+			} else if (extension === '.xlsx') {
 				if (entry.fileName === 'xl/workbook.xml') main = true;
 			} else if (/^word\/(document|header\d+|footer\d+)\.xml$/.test(entry.fileName)) {
 				if (entry.fileName === 'word/document.xml') main = true;
@@ -144,7 +153,11 @@ export async function prepareDocument(path, data) {
 	const image = imageFormat(data);
 	if (image) return prepareImages(data, image);
 	const ext = extname(path).toLowerCase();
-	if (ext === '.docx' || ext === '.xlsx') return prepareOffice(data, ext);
+	if (ext === '.rtf' || (ext === '.doc' && data.toString('ascii', 0, 5) === '{\\rtf')) {
+		return textResult((await rtfText(data)).split(/\r?\n/).filter(Boolean));
+	}
+	if (ext === '.doc' || ext === '.xls') return textResult(await legacyOffice(data, ext));
+	if (['.docx', '.xlsx', '.odt', '.ods'].includes(ext)) return prepareOffice(data, ext);
 	if (ext === '.csv' || ext === '.tsv') return textResult(await tableValues(decodeText(data), ext));
 	if (ext === '.xml') {
 		const header = data.subarray(0, 256).toString('latin1');
