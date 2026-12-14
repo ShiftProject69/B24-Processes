@@ -72,3 +72,21 @@ test('RAR и сжатый TAR со вложенным 7z передают все
 	assert.equal(output.length, 3);
 	assert.deepEqual(output, inventory.map(({ path, size, sha256 }) => ({ path, size, sha256 })));
 });
+
+test('при последовательной выдаче части не накапливаются, ошибка останавливает сборку', async () => {
+	const input = [1,2,3].map(id => ({ id, name:'a.txt', data:Buffer.alloc(100, id) }));
+	const plan = await buildZipParts(input, 250, { planOnly:true });
+	assert.equal(plan.parts.length, 3);
+	assert.ok(plan.parts.every(part => !('data' in part)));
+	const names = [];
+	const result = await buildZipParts(input, 250, { async onPart(part, rows) {
+		assert.equal(rows.length, 1);
+		assert.deepEqual(await readPart(part.data), rows.map(({ path, size, sha256 }) => ({ path, size, sha256 })));
+		names.push(part.name);
+	} });
+	assert.deepEqual(result, plan);
+	assert.deepEqual(names, plan.parts.map(p => p.name));
+	let calls = 0;
+	await assert.rejects(buildZipParts(input, 250, { onPart() { calls++; throw new Error('stop'); } }), /stop/);
+	assert.equal(calls, 1);
+});

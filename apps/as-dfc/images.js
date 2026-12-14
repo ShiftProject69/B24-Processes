@@ -52,3 +52,23 @@ export async function prepareImages(data, format) {
 	}
 	return { kind: 'images', images, originalPages: images.length };
 }
+
+// Local batching targets, not provider limits. Always include a neighbouring
+// page when available: otherwise an invoice boundary cannot be reconciled.
+export function* imageRanges(images) {
+	const pageTarget = 32;
+	const byteTarget = 32 * 1024 * 1024;
+	let start = 0;
+	while (start < images.length) {
+		let end = start, size = 0;
+		while (end < images.length && end - start < pageTarget) {
+			const bytes = images[end].bytes.length;
+			if (end - start >= 2 && size + bytes > byteTarget) break;
+			size += bytes;
+			end++;
+		}
+		yield { start, length: end - start, images: images.slice(start, end) };
+		if (end === images.length) return;
+		start = end - 1;
+	}
+}

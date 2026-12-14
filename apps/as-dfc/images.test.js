@@ -64,3 +64,38 @@ test('повреждённый TIFF блокирует итог до вызов�
 	assert.equal(result.units, null);
 	assert.ok(result.files[0].issues.length);
 });
+
+test('части скана перекрываются на одну страницу по объёму и по числу кадров', async () => {
+	const { imageRanges } = await import('./images.js');
+	const ranges = sizes => Array.from(imageRanges(sizes.map(mib => ({ bytes: { length: mib * 1024 * 1024 } }))),
+		({ start, length }) => [start, length]);
+	assert.deepEqual(ranges([16, 16, 1, 1]), [[0,2],[1,3]]);
+	assert.deepEqual(ranges([40, 40, 40]), [[0,2],[1,2]]);
+	assert.deepEqual(ranges(Array(64).fill(0.1)), [[0,32],[31,32],[62,2]]);
+});
+
+test('TIFF из 34 страниц после обрыва продолжает одну фактуру без повторного начисления', async () => {
+	const data = await sharp(Buffer.alloc(34 * 16 * 16 * 3, 150),
+		{ raw: { width:16, height:16 * 34, pageHeight:16, channels:3 } }).tiff().toBuffer();
+	const input = [{ id:1, name:'invoice.tiff', data }];
+	const saved = new Map(), calls = [];
+	const options = { model:'mock', progress:{
+		load: ({from}) => saved.get(from),
+		save: ({from}, rows) => {
+			saved.set(from, [{ kind:'invoice', currency:'EUR',
+				pages:rows.map(r => ({ number:r.page - from + 1, language:r.language })) }]);
+		}
+	}, createResponse(request) {
+		const n = request.input[0].content.length - 1;
+		calls.push(n);
+		if (calls.length === 2) throw new Error('test interruption');
+		return answer({ documents:[{ kind:'invoice', currency:'EUR', pages:pages(...Array(n).fill('pl')) }], issues:[] });
+	} };
+	await assert.rejects(classifyPackage(input, options), /test interruption/);
+	const result = await classifyPackage(input, options);
+	assert.deepEqual(calls, [32,3,3]);
+	assert.equal(result.units, 2);
+	assert.deepEqual(result.files[0].documents[0].pages, Array.from({length:34}, (_,i) => i+1));
+	saved.get(32)[0].currency = 'PLN';
+	assert.equal((await classifyPackage(input, options)).units, null);
+});

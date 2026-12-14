@@ -1,6 +1,5 @@
 import { crc32 } from 'node:zlib';
 import { Tokenize, deEncapsulateSync } from 'rtf-stream-parser';
-import { decompressRTF } from '@kenjiuno/decompressrtf';
 import { convert } from 'html-to-text';
 
 const ignored = new Set(['fonttbl','colortbl','stylesheet','info','pict','object','fldinst','listtable',
@@ -15,20 +14,58 @@ function decoder(code) {
 		{ fatal: true });
 }
 
+// MS-OXRTFCP initial 207 bytes of the 4096-byte sliding dictionary.
+const seed = Buffer.from('{\\rtf1\\ansi\\mac\\deff0\\deftab720{\\fonttbl;}{\\f0\\fnil \\froman \\fswiss ' +
+	'\\fmodern \\fscript \\fdecor MS Sans SerifSymbolArialTimes New RomanCourier' +
+	'{\\colortbl\\red0\\green0\\blue0\r\n\\par \\pard\\plain\\f0\\fs20\\b\\i\\u\\tab\\tx');
+
 export function expandMessageRtf(bytes) {
-	const data = Buffer.from(bytes);
+	if (bytes.length > 16 * 1024 * 1024) throw new Error('Слишком большое тело RTF в MSG');
+	const data = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes);
 	if (data.length < 16 || data.readUInt32LE(0) !== data.length - 4) throw new Error('Повреждён заголовок RTF в MSG');
 	const size = data.readUInt32LE(4);
-	// The decompressor allocates a JS array, not a byte buffer.
-	if (size > 8 * 1024 * 1024 || data.length > 10 * 1024 * 1024) throw new Error('Слишком большое тело RTF в MSG');
-	if (data.toString('ascii', 8, 12) === 'LZFu') {
-		// MS-OXRTFCP starts CRC with zero and omits the final complement.
-		const crc = (~crc32(data.subarray(16), 0xffffffff)) >>> 0;
-		if (data.readUInt32LE(12) !== crc) throw new Error('Ошибка CRC тела RTF в MSG');
+	if (size > 32 * 1024 * 1024) throw new Error('Слишком большое тело RTF в MSG');
+	const type = data.toString('latin1', 8, 12);
+	const payload = data.subarray(16);
+	if (type === 'MELA') {
+		if (payload.length !== size) throw new Error('Расходится размер RTF в MSG');
+		return payload;
 	}
-	const result = decompressRTF(data);
-	if (result.length !== size) throw new Error('Неполное тело RTF в MSG');
-	return Buffer.from(result);
+	if (type !== 'LZFu') throw new Error('Неизвестный формат RTF в MSG');
+	// MS-OXRTFCP starts CRC with zero and omits the final complement.
+	const crc = (~crc32(payload, 0xffffffff)) >>> 0;
+	if (data.readUInt32LE(12) !== crc) throw new Error('Ошибка CRC тела RTF в MSG');
+
+	// Prefix the fixed output buffer with the dictionary. References can overlap
+	// the bytes being written. Never expand past the declared size.
+	const output = Buffer.alloc(seed.length + size);
+	seed.copy(output);
+	let pos = seed.length, i = 0;
+	while (i < payload.length) {
+		const flags = payload[i++];
+		for (let bit = 1; bit <= 128 && i < payload.length; bit <<= 1) {
+			if (!(flags & bit)) {
+				if (pos >= output.length) throw new Error('Превышен размер RTF в MSG');
+				output[pos++] = payload[i++];
+				continue;
+			}
+			if (i + 2 > payload.length) throw new Error('Обрыв ссылки RTF в MSG');
+			const token = payload.readUInt16BE(i);
+			i += 2;
+			const distance = (pos - (token >>> 4)) & 4095;
+			if (!distance) {
+				if (pos !== output.length) throw new Error('Неполное тело RTF в MSG');
+				return output.subarray(seed.length);
+			}
+			const end = pos + (token & 15) + 2;
+			if (distance > pos || end > output.length) throw new Error('Некорректная ссылка RTF в MSG');
+			while (pos < end) {
+				output[pos] = output[pos - distance];
+				pos++;
+			}
+		}
+	}
+	throw new Error('Нет конца сжатого тела RTF в MSG');
 }
 
 export async function rtfText(data) {

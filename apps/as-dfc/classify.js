@@ -1,3 +1,4 @@
+import { imageRanges } from './images.js';
 import { pdfByteLimit, pdfRanges } from './pdf-ranges.js';
 import { prepareDocument } from './prepare.js';
 import { buildInventory } from './inventory.js';
@@ -142,14 +143,15 @@ async function classifyDocument(prepared, file, model, createResponse, progress)
 	const text = prepared.kind === 'text';
 	const count = text ? prepared.calculatedPages : prepared.originalPages;
 	const split = prepared.kind === 'pdf' && prepared.data.length >= pdfByteLimit;
-	const ranges = split ? pdfRanges(prepared.data, count) : [{ start: 0, length: count }];
+	const ranges = prepared.kind === 'images' ? imageRanges(prepared.images)
+		: split ? pdfRanges(prepared.data, count) : [{ start: 0, length: count }];
 	const merged = [];
-	for await (const { start, length, bytes } of ranges) {
+	for await (const { start, length, bytes, images } of ranges) {
 		const range = { position: file.position, from: start + 1, to: start + length, model, ...ruleVersions,
 			originalPages: file.originalPages, calculatedPages: file.calculatedPages, characters: file.characters };
 		const saved = await progress?.load(range);
 		const answer = saved ? { documents: saved, issues: [] } : await requestClassification(
-			split ? { kind: 'pdf', data: bytes } : prepared,
+			images ? { kind: 'images', images, originalPages: length } : split ? { kind: 'pdf', data: bytes } : prepared,
 			split ? { ...file, originalPages: length } : file, model, createResponse);
 		if (answer.issues.length) return answer;
 		if (file.mailBody && (answer.documents?.length !== 1 || answer.documents[0].kind !== 'other')) {

@@ -202,3 +202,26 @@ test('изменение только полей SHIFT не мешает заг�
 	assert.deepEqual(await uploader(api)(7), first);
 	assert.equal(api.writes.length, writes);
 });
+
+test('один выходной ZIP требует только одного чтения исходника', async () => {
+	const api = portal();
+	let reads = 0;
+	const run = createFileUploader({ client:api, zipField, readFile(file) {
+		if (file.id === 1) reads++;
+		return api.readFile(file);
+	} });
+	const result = await run(7);
+	assert.equal(result.parts.length, 1);
+	assert.equal(reads, 1);
+});
+
+test('замена исходника между описью и сборкой блокирует публикацию', async () => {
+	const api = portal();
+	let reads = 0;
+	const run = createFileUploader({ client:api, zipField, partLimit:1000, readFile(file) {
+		if (file.id === 1 && ++reads === 2) return { name:'other.txt', data:Buffer.from('changed') };
+		return api.readFile(file);
+	} });
+	await assert.rejects(run(7), /Повторная опись/);
+	assert.equal(api.writes.length, 0);
+});

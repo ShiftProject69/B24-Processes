@@ -59,27 +59,46 @@ export function createFileUploader({ client, readFile, zipField, partLimit, vali
 				yield { ...attachment, id: file.id };
 			}
 		}
-		const { parts, inventory } = await buildZipParts(attachments(), partLimit);
+		const { parts, inventory } = await buildZipParts(attachments(), partLimit, { planOnly: true });
 		if (!inventory.length) throw new Error('Пустая опись');
 		validateInventory?.(inventory);
 		await progress?.inventory(inventory, parts);
 		const fingerprint = digest(JSON.stringify([version, inventory])).slice(0, 16);
 		const confirmed = [];
-		for (const part of parts) {
+		// Re-read after preflight so only one outgoing ZIP is held while confirming the upload.
+		let seen = 0;
+		const hashes = new Map();
+		async function onPart(part, rows) {
+			for (const row of rows) {
+				const expectedRow = inventory[seen++];
+				if (!expectedRow || row.path !== expectedRow.path || row.part !== expectedRow.part ||
+					row.sourceId !== expectedRow.sourceId || row.sha256 !== expectedRow.sha256 ||
+					row.mailBody !== expectedRow.mailBody) throw new Error('Повторная опись расходится с исходной');
+			}
 			const name = 'DFC-' + id + '-' + fingerprint + '-' + part.name;
-			const fileId = await ensureFile(zipField, name, part.data, digest(part.data), !finished);
+			const hash = digest(part.data);
+			hashes.set(part.name, hash);
+			const fileId = await ensureFile(zipField, name, part.data, hash, !finished);
 			await progress?.uploaded(true, confirmed.length + 1, fileId);
 			confirmed.push({ part: part.name, name, fileId });
 		}
-
+		const single = parts.length === 1 && parts[0].data;
+		if (single) await onPart(parts[0], inventory);
+		else await buildZipParts(attachments(), partLimit, { onPart });
+		if (seen !== inventory.length) throw new Error('Неполная повторная опись');
+		const current = await read();
+		checkFields(current);
+		const refs = new Map(files(current, zipField).map(file => [String(file.id), file]));
 		let index = 0;
-		for (const part of parts) {
-			const zip = await yauzl.fromBufferPromise(part.data);
+		for (const { part, fileId } of confirmed) {
+			const archived = single || (await readFile(refs.get(String(fileId)))).data;
+			if (!single && digest(archived) !== hashes.get(part)) throw new Error('Изменился подтверждённый ZIP');
+			const zip = await yauzl.fromBufferPromise(archived);
 			try {
 				for await (const entry of zip.eachEntry()) {
 					const row = inventory[index++];
 					const data = await buffer(await zip.openReadStreamPromise(entry));
-					if (row?.part !== part.name || row.path !== entry.fileName ||
+					if (row?.part !== part || row.path !== entry.fileName ||
 						data.length !== row.size || digest(data) !== row.sha256) throw new Error('ZIP расходится с описью');
 					row.fileId = await ensureFile(documentField, documentName(row), data, row.sha256, !finished);
 					await progress?.uploaded(false, row.position, row.fileId);

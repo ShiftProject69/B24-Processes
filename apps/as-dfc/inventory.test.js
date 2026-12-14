@@ -23,7 +23,7 @@ test('вложенный ZIP: все пути, размеры в байтах и
 test('прервать весь комплект при повреждении архива или превышении лимита', async () => {
 	await assert.rejects(buildInventory([{ ...archive, data: zip.subarray(0, 100) }]), /Документы.zip/);
 	await assert.rejects(buildInventory([archive], { maxDepth: 1 }), /глубин/i);
-	await assert.rejects(buildInventory([archive], { maxBytes: 100 }), /байт/i);
+	await assert.rejects(buildInventory([archive], { maxInputBytes: 100 }), /байт/i);
 	await assert.rejects(buildInventory([archive], { maxEntries: 1 }), /запис/i);
 });
 
@@ -42,7 +42,7 @@ for (const ext of ['rar', '7z']) {
 		assert.equal(row.path, '0001/incoming.bin/folder/report.txt');
 		assert.equal(row.size, 4);
 		assert.equal(row.sha256, sha('DFC\n'));
-		await assert.rejects(buildInventory([{ id: 1, name, data }], { maxBytes: data.length + 3 }), /байт/);
+		await assert.rejects(buildInventory([{ id: 1, name, data }], { maxExtractedBytes: 3 }), /байт/);
 		await assert.rejects(buildInventory([{ id: 1, name, data: data.subarray(0, 14) }]), /incoming.bin/);
 	});
 }
@@ -72,4 +72,13 @@ test('TAR.GZ с неверной контрольной суммой блоки�
 test('запароленное вложение останавливает комплект с именем архива', async () => {
 	const data = await readFile(new URL('./fixtures/locked.zip', import.meta.url));
 	await assert.rejects(buildInventory([{ id: 26, name: 'locked.zip', data }]), /locked.zip.*Зашифрованная/);
+});
+
+test('вход и распаковка имеют независимые накопительные лимиты', async () => {
+	const data = await readFile(new URL('./fixtures/sample.7z', import.meta.url));
+	const input = [1, 2].map(id => ({ id, name:'a.7z', data }));
+	const limits = { maxInputBytes: 2 * data.length, maxExtractedBytes: 8 };
+	assert.equal((await buildInventory(input, limits)).length, 2);
+	await assert.rejects(buildInventory(input, { ...limits, maxInputBytes: limits.maxInputBytes - 1 }), /входных байтов/);
+	await assert.rejects(buildInventory(input, { ...limits, maxExtractedBytes: 7 }), /лимит байтов/);
 });

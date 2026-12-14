@@ -7,7 +7,11 @@ import yauzl from 'yauzl';
 
 export const inventoryByteLimit = 256 * 1024 * 1024;
 const decompressGzip = promisify(gunzip);
-const defaults = { maxDepth: 8, maxEntries: 10000, maxBytes: inventoryByteLimit };
+const defaults = {
+	maxDepth: 8, maxEntries: 10000,
+	maxInputBytes: 512 * 1024 * 1024,
+	maxExtractedBytes: 512 * 1024 * 1024
+};
 
 function checkName(path) {
 	const parts = path.split('/');
@@ -22,17 +26,18 @@ function isOfficePackage(entries) {
 		.some(name => names.has(name));
 }
 
-// Byte budget includes the source attachments and the output of each decompression layer.
+// Sources and the cumulative output of all nested containers have independent budgets.
 export async function buildInventory(attachments, options = {}) {
-	const { maxDepth, maxEntries, maxBytes } = { ...defaults, ...options };
+	const { maxDepth, maxEntries, maxInputBytes, maxExtractedBytes } = { ...defaults, ...options };
 	const inventory = [];
 	const paths = new Set();
-	let bytes = 0;
+	let inputBytes = 0;
+	let extractedBytes = 0;
 	let count = 0;
 
 	function charge(size, path) {
-		bytes += size;
-		if (bytes > maxBytes) throw new Error('Превышен лимит байтов: ' + path);
+		extractedBytes += size;
+		if (extractedBytes > maxExtractedBytes) throw new Error('Превышен лимит байтов: ' + path);
 	}
 
 	async function visit(data, path, sourceId, depth, mailBody = false) {
@@ -82,9 +87,13 @@ export async function buildInventory(attachments, options = {}) {
 						const child = path + '/' + entry.fileName;
 						charge(entry.uncompressedSize, child);
 						const stream = await zip.openReadStreamPromise(entry);
-						const chunks = [];
-						for await (const chunk of stream) chunks.push(chunk);
-						const buffer = Buffer.concat(chunks);
+						const buffer = Buffer.alloc(entry.uncompressedSize);
+						let offset = 0;
+						for await (const chunk of stream) {
+							buffer.set(chunk, offset);
+							offset += chunk.length;
+						}
+						if (offset !== buffer.length) throw new Error('Неполная запись: ' + child);
 						if (crc32(buffer) !== entry.crc32) throw new Error('Ошибка CRC: ' + child);
 						await visit(buffer, child, sourceId, depth + 1);
 					}
@@ -100,8 +109,8 @@ export async function buildInventory(attachments, options = {}) {
 			try {
 				// libarchive can accept a bad gzip trailer. zlib verifies CRC and bounds the output.
 				if (data[0] === 0x1f && data[1] === 0x8b) {
-					if (bytes >= maxBytes) throw new Error('Превышен лимит байтов');
-					data = await decompressGzip(data, { maxOutputLength: maxBytes - bytes });
+					if (extractedBytes >= maxExtractedBytes) throw new Error('Превышен лимит байтов');
+					data = await decompressGzip(data, { maxOutputLength: maxExtractedBytes - extractedBytes });
 					charge(data.length, path);
 				}
 				await readAdditionalArchive(data, async (name, directory, size, read) => {
@@ -134,7 +143,8 @@ export async function buildInventory(attachments, options = {}) {
 		if (name.includes('/')) throw new Error('Имя вложения содержит путь');
 		const path = String(++source).padStart(4, '0') + '/' + name;
 		if (++count > maxEntries) throw new Error('Превышен лимит записей: ' + path);
-		charge(data.length, path);
+		inputBytes += data.length;
+		if (inputBytes > maxInputBytes) throw new Error('Превышен лимит входных байтов: ' + path);
 		await visit(data, path, id, 0);
 	}
 	return inventory;
