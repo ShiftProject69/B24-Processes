@@ -39,7 +39,7 @@ export function createFileUploader({ client, readFile, zipField, partLimit, vali
 	}
 	const active = new Map();
 
-	async function upload(id, { version: expected, finished = false } = {}) {
+	async function upload(id, { version: expected, finished = false, progress } = {}) {
 		const stage = finished ? nextStage : stageId;
 		const target = { entityTypeId: 1134, id };
 		const read = async () => (await client.DoRequest('crm.item.get', target)).result.item;
@@ -62,11 +62,13 @@ export function createFileUploader({ client, readFile, zipField, partLimit, vali
 		const { parts, inventory } = await buildZipParts(attachments(), partLimit);
 		if (!inventory.length) throw new Error('Пустая опись');
 		validateInventory?.(inventory);
+		await progress?.inventory(inventory, parts);
 		const fingerprint = digest(JSON.stringify([version, inventory])).slice(0, 16);
 		const confirmed = [];
 		for (const part of parts) {
 			const name = 'DFC-' + id + '-' + fingerprint + '-' + part.name;
 			const fileId = await ensureFile(zipField, name, part.data, digest(part.data), !finished);
+			await progress?.uploaded(true, confirmed.length + 1, fileId);
 			confirmed.push({ part: part.name, name, fileId });
 		}
 
@@ -80,6 +82,7 @@ export function createFileUploader({ client, readFile, zipField, partLimit, vali
 					if (row?.part !== part.name || row.path !== entry.fileName ||
 						data.length !== row.size || digest(data) !== row.sha256) throw new Error('ZIP расходится с описью');
 					row.fileId = await ensureFile(documentField, documentName(row), data, row.sha256, !finished);
+					await progress?.uploaded(false, row.position, row.fileId);
 				}
 			} finally {
 				zip.close();

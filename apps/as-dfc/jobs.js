@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { isReady, stageId, nextStage } from './queue.js';
+import { documentProgress } from './progress.js';
 import { sourceVersion } from './upload.js';
 
 const eligible = `status = 'waiting' OR
@@ -53,6 +54,7 @@ export function createJobStore(pool) {
 					if (result.rowCount !== 1) throw new Error('AS:DFC: задание изменилось');
 				}
 				await work(job, {
+					progress: documentProgress(db, job.id),
 					activate: (hash, item) => update(`status = 'active', step = 'preparing', error_code = NULL,
 						source_hash = $2, submission_id = $3, submission_version = $4,
 						last_progress_at = CASE WHEN source_hash IS NULL THEN now() ELSE last_progress_at END`,
@@ -85,7 +87,7 @@ export async function processJob(store, client, id, onReady) {
 			if (job.source_hash && job.source_hash !== hash) return await save.interrupt('SOURCE_CHANGED');
 			await save.activate(hash, item);
 			started = true;
-			const result = await onReady(id, { version, finished });
+			const result = await onReady(id, { version, finished, progress: save.progress });
 			if (result?.stageId !== nextStage || !Number.isSafeInteger(result.units) || result.units < 0) {
 				throw new Error('AS:DFC: не подтверждён результат');
 			}

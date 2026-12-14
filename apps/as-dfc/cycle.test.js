@@ -380,3 +380,52 @@ test('сохранённый вебхук после перезапуска и �
 	await third.whenIdle();
 	assert.deepEqual(p.events, events);
 });
+
+test('с сохранёнными диапазонами до Excel обрыв не повторяет ни загрузки, ни ИИ', async () => {
+	const p = pilot('before-xlsx');
+	p.card.ufCrm233ShiftIntakeState = 10323;
+	const saved = new Map();
+	const uploads = new Map();
+	const progress = {
+		inventory(rows) { assert.equal(rows.length, 2); },
+		uploaded(archive, pos, id) {
+			const key = [archive,pos].join('/');
+			if (uploads.has(key)) assert.equal(uploads.get(key), id);
+			uploads.set(key,id);
+		},
+		load(range) { return saved.get(JSON.stringify(range)); },
+		save(range, rows) {
+			const docs = [];
+			for (const { doc, kind, currency, page, language } of rows) {
+				docs[doc-1] ??= { kind, currency, pages: [] };
+				docs[doc-1].pages.push({ number: page, language });
+			}
+			saved.set(JSON.stringify(range), docs);
+		}
+	};
+	const job = { status:'waiting' };
+	const jobs = {
+		async accept() {},
+		async pending() { return [7]; },
+		async run(id, work) {
+			await work(job, { progress,
+				activate(hash) { job.status = 'active'; job.source_hash = hash; },
+				interrupt() { job.status = 'interrupted'; },
+				complete(units) { job.status = 'completed'; job.units = units; }
+			});
+		}
+	};
+	await manualTrigger(p.queue({ jobs }));
+	assert.equal(job.status, 'interrupted');
+	assert.equal(uploads.size, 4);
+	assert.equal(saved.size, 2);
+	assert.equal(p.events.at(-1), 'xlsx-rejected');
+	const before = p.events.length;
+	p.reconnect();
+	const next = p.queue({ jobs });
+	await next.poll();
+	await next.whenIdle();
+	assert.deepEqual(p.events.slice(before), ['xlsx','pdf',unitsField,'stageId']);
+	assert.equal(job.units, 9);
+	assert.equal(p.events.filter(e => e === 'AI').length, 2);
+});

@@ -41,7 +41,14 @@ test('PDF свыше 50 МБ: фактура через границу и сле
 	const data = await samplePdf(['A 1/5','A 2/5','A 3/5','A 4/5','A 5/5','B 1/1'], 10_100_000);
 	assert.ok(data.length >= pdfByteLimit);
 	const lengths = [];
-	const result = await classifyPackage([{id:1, name:'large.pdf', data}], {model:'mock', createResponse:async req => {
+	const saved = [];
+	const progress = {
+		async load() { return null; },
+		async save(range, rows) {
+			saved.push([range.from, range.to, rows.reduce((sum, row) => sum + row.units, 0)]);
+		}
+	};
+	const result = await classifyPackage([{id:1, name:'large.pdf', data}], {model:'mock', progress, createResponse:async req => {
 		const bytes = Buffer.from(req.input[0].content[1].file_data.split(',')[1], 'base64');
 		assert.ok(bytes.length < pdfByteLimit);
 		const pdf = await PDFDocument.load(bytes);
@@ -51,6 +58,7 @@ test('PDF свыше 50 МБ: фактура через границу и сле
 		return answer({documents:lengths.length === 1 ? [doc([1,2,3,4])] : [doc([1,2]),doc([3])],issues:[]});
 	}});
 	assert.deepEqual(lengths,[4,3]);
+	assert.deepEqual(saved, [[1,4,2],[4,6,2]]);
 	assert.deepEqual(result.files[0].documents.map(doc => doc.pages),[[1,2,3,4,5],[6]]);
 	assert.equal(result.units,4);
 });

@@ -117,47 +117,71 @@ async function requestClassification(prepared, file, model, createResponse) {
 		throw new Error('Некорректный список замечаний OpenAI');
 	}
 	if (answer.issues.length) return { documents: [], units: null, issues: answer.issues };
-	if (file.mailBody && (answer.documents?.length !== 1 || answer.documents[0].kind !== 'other')) {
-		throw new ReviewRequired('Некорректная классификация текста письма');
-	}
 	return answer;
 }
 
-async function classifyDocument(prepared, file, model, createResponse) {
+// Bump these when preparation/instructions or tariff rules change.
+export const ruleVersions = { prompt: 'as-dfc-1', tariff: 'as-dfc-1' };
+
+function storagePages(documents, priced, start) {
+	return documents.flatMap(({ kind, currency, pages }, i) => {
+		const invoice = invoiceKinds.includes(kind);
+		const continued = start > 0 && pages.some(page => page.number === 1);
+		return pages.map(({ number, language }, index) => {
+			// A continuation invoice was charged in the previous range. The shared
+			// page of a per-page document was also charged there.
+			const units = invoice
+				? (!continued && index === 0 ? priced[i].units : 0)
+				: (start && number === 1 ? 0 : priced[i].lines[index].units);
+			return { doc: i + 1, page: start + number, kind, currency, language, units };
+		});
+	});
+}
+
+async function classifyDocument(prepared, file, model, createResponse, progress) {
 	const text = prepared.kind === 'text';
-	let answer;
-	if (prepared.kind === 'pdf' && prepared.data.length >= pdfByteLimit) {
-		const merged = [];
-		for await (const { start, length, bytes } of pdfRanges(prepared.data, prepared.originalPages)) {
-			const part = await requestClassification({ kind:'pdf', data:bytes }, { ...file, originalPages:length }, model, createResponse);
-			if (part.issues.length) return part;
-			calculateTariff(part.documents, length);
-			for (const doc of part.documents) {
-				const pages = doc.pages.map(page => ({ ...page, number:start + page.number }));
-				const shared = start > 0 && pages.find(page => page.number === start + 1);
-				if (shared) {
-					const previous = merged.find(item => item.pages.some(page => page.number === shared.number));
-					if (!previous || previous.kind !== doc.kind || previous.currency !== doc.currency ||
-						(previous.currency === null && previous.pages.find(page => page.number === shared.number).language !== shared.language)) {
-						throw new ReviewRequired('Расходится классификация на общей странице ' + shared.number);
-					}
-					previous.pages.push(...pages.filter(page => page.number !== shared.number));
-				} else {
-					merged.push({ ...doc, pages });
+	const count = text ? prepared.calculatedPages : prepared.originalPages;
+	const split = prepared.kind === 'pdf' && prepared.data.length >= pdfByteLimit;
+	const ranges = split ? pdfRanges(prepared.data, count) : [{ start: 0, length: count }];
+	const merged = [];
+	for await (const { start, length, bytes } of ranges) {
+		const range = { position: file.position, from: start + 1, to: start + length, model, ...ruleVersions,
+			originalPages: file.originalPages, calculatedPages: file.calculatedPages, characters: file.characters };
+		const saved = await progress?.load(range);
+		const answer = saved ? { documents: saved, issues: [] } : await requestClassification(
+			split ? { kind: 'pdf', data: bytes } : prepared,
+			split ? { ...file, originalPages: length } : file, model, createResponse);
+		if (answer.issues.length) return answer;
+		if (file.mailBody && (answer.documents?.length !== 1 || answer.documents[0].kind !== 'other')) {
+			throw new ReviewRequired('Некорректная классификация текста письма');
+		}
+		// Match the order returned by PostgreSQL when restoring a range.
+		for (const doc of answer.documents ?? []) {
+			if (Array.isArray(doc.pages)) doc.pages.sort((a, b) => a.number - b.number);
+		}
+		const priced = calculateTariff(answer.documents, length, text);
+		for (const doc of answer.documents) {
+			const pages = doc.pages.map(({ number, language }) => ({ number: start + number, language }));
+			const shared = start > 0 && pages.find(page => page.number === start + 1);
+			if (shared) {
+				const previous = merged.find(item => item.pages.some(page => page.number === shared.number));
+				if (!previous || previous.kind !== doc.kind || previous.currency !== doc.currency ||
+					(previous.currency === null && previous.pages.find(page => page.number === shared.number).language !== shared.language)) {
+					throw new ReviewRequired('Расходится классификация на общей странице ' + shared.number);
 				}
+				previous.pages.push(...pages.filter(page => page.number !== shared.number));
+			} else {
+				merged.push({ kind: doc.kind, currency: doc.currency, pages });
 			}
 		}
-		answer = { documents:merged, issues:[] };
-	} else {
-		answer = await requestClassification(prepared, file, model, createResponse);
-		if (answer.issues.length) return answer;
+		if (progress && !saved) await progress.save(range, storagePages(answer.documents, priced, start));
 	}
-	const documents = calculateTariff(answer.documents, text ? prepared.calculatedPages : prepared.originalPages, text);
+	const documents = calculateTariff(merged, count, text);
 	return { documents, units: documents.reduce((n, doc) => n + doc.units, 0), issues: [] };
 }
 
 // The caller supplies the Responses API transport. The local pilot supplies only a test double.
-function classificationRun({ model, createResponse }) {
+function classificationRun({ model, createResponse, progress }) {
 	if (!model || typeof createResponse !== 'function') throw new Error('Требуются модель и клиент классификации');
 	const files = [];
 	let includesImages = false;
@@ -177,7 +201,7 @@ function classificationRun({ model, createResponse }) {
 				file.characters = prepared.characters;
 				file.calculatedPages = prepared.calculatedPages;
 			}
-			Object.assign(file, await classifyDocument(prepared, file, model, createResponse));
+			Object.assign(file, await classifyDocument(prepared, file, model, createResponse, progress));
 		} catch (error) {
 			if (!(error instanceof ReviewRequired)) throw error;
 			file.issues.push(error.message);

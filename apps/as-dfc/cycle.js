@@ -3,7 +3,7 @@ import { isReady, stageId, nextStage } from './queue.js';
 import { documentField, sourceVersion } from './upload.js';
 import { files } from './verified-files.js';
 import { createPublisher, checkUploadedFiles, reportPrefix, reportField } from './publish.js';
-import { classifyInventory } from './classify.js';
+import { classifyInventory, ruleVersions } from './classify.js';
 import { readReportCalculation } from './reports.js';
 
 export function createCycle({ client, readFile, upload, classification, reconcileDelayMs }) {
@@ -27,6 +27,7 @@ export function createCycle({ client, readFile, upload, classification, reconcil
 			const file = await readFile(ref);
 			if (file.name !== name) continue;
 			if (result) throw new Error('Несколько рапортов для одной отправки');
+			await job?.progress?.checkReport(model, ruleVersions);
 			result = await readReportCalculation(file.data, uploaded.inventory);
 		}
 		if (!result && job?.finished) throw new Error('На второй стадии отсутствует расчёт');
@@ -38,7 +39,7 @@ export function createCycle({ client, readFile, upload, classification, reconcil
 					throw new Error('Файл для классификации расходится с описью');
 				}
 				return data;
-			}, { model, createResponse: async request => {
+			}, { model, progress: job?.progress, createResponse: async request => {
 				await currentCard();
 				return createResponse(request);
 			} });
