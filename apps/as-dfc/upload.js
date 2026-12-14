@@ -29,8 +29,8 @@ export function documentName({ path, position }) {
 }
 
 export function sourceVersion(item) {
-	return JSON.stringify([item.ufCrm233ShiftSubmissionId, item.ufCrm233ShiftReportVersion,
-		files(item, sourceField).map(file => String(file.id))]);
+	// Order determines inventory positions. SHIFT metadata may be filled in later.
+	return JSON.stringify(files(item, sourceField).map(file => String(file.id)));
 }
 
 export function createFileUploader({ client, readFile, zipField, partLimit, validateInventory, reconcileDelayMs = 1000 }) {

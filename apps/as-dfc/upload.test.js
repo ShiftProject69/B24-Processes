@@ -83,17 +83,17 @@ test('потерян только ответ: прочитать подтвер�
 	assert.equal(api.writes.length, a.parts.length + a.inventory.length);
 });
 
-test('ожидание SHIFT, смена версии и конфликт байтов останавливают запись', async () => {
+test('ожидание SHIFT, смена файла и конфликт байтов останавливают запись', async () => {
 	const api = portal();
 	api.card.ufCrm233ShiftIntakeState = 10319;
 	await assert.rejects(uploader(api)(7));
 	assert.equal(api.writes.length, 0);
 	api.card.ufCrm233ShiftIntakeState = 10323;
-	api.after = () => { api.card.ufCrm233ShiftReportVersion = 2; };
+	api.after = () => { api.card[sourceField][0].id = 99; };
 	await assert.rejects(uploader(api)(7));
 	assert.equal(api.writes.length, 1);
 	api.after = undefined;
-	delete api.card.ufCrm233ShiftReportVersion;
+	api.card[sourceField][0].id = 1;
 	api.files.get(api.writes[0].id).data = Buffer.from('changed');
 	await assert.rejects(uploader(api)(7), /конфликт/i);
 	assert.equal(api.writes.length, 1);
@@ -187,4 +187,18 @@ test('ссылка на чужой портал отклоняется до от
 	const read = portalFileReader('https://test.invalid', () => { calls++; });
 	await assert.rejects(read({ urlMachine: 'https://other.invalid/file' }), /адрес/);
 	assert.equal(calls, 0);
+});
+
+test('изменение только полей SHIFT не мешает загрузке и не дублирует ZIP', async () => {
+	const api = portal();
+	api.after = () => {
+		api.card.ufCrm233ShiftSubmissionId = 'late';
+		api.card.ufCrm233ShiftReportVersion = 2;
+	};
+	const first = await uploader(api)(7);
+	const writes = api.writes.length;
+	delete api.card.ufCrm233ShiftSubmissionId;
+	api.card.ufCrm233ShiftReportVersion++;
+	assert.deepEqual(await uploader(api)(7), first);
+	assert.equal(api.writes.length, writes);
 });

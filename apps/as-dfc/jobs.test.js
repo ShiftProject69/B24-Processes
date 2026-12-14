@@ -107,7 +107,7 @@ test('после 73 часов ожидания восстанавливаетс
 	assert.equal(job.status, 'completed');
 });
 
-test('изменение версии после обрыва блокирует повторную обработку', async () => {
+test('после обрыва изменение полей SHIFT допустимо, замена файла блокирует обработку', async () => {
 	const item = { id: 17, categoryId: 395, stageId, [statusField]: 10323,
 		ufCrm233ShiftReportVersion: 1, [sourceField]: [{ id: 5 }] };
 	const client = { async DoRequest() { return { result: { item } }; } };
@@ -121,6 +121,9 @@ test('изменение версии после обрыва блокирует
 	await assert.rejects(processJob(jobs, client, 17, async () => { throw new Error('outage'); }), /outage/);
 	assert.equal(job.code, 'PROCESSING_FAILED');
 	item.ufCrm233ShiftReportVersion++;
-	await processJob(jobs, client, 17, () => assert.fail('версия изменилась'));
+	item.ufCrm233ShiftSubmissionId = 'new';
+	await assert.rejects(processJob(jobs, client, 17, async () => { throw new Error('again'); }), /again/);
+	item[sourceField] = [{ id: 6 }];
+	await processJob(jobs, client, 17, () => assert.fail('изменились файлы'));
 	assert.equal(job.code, 'SOURCE_CHANGED');
 });

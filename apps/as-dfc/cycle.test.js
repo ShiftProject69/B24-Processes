@@ -110,6 +110,8 @@ test('от HTTP-вебхука до второй стадии после пот�
 	if (p.events.at(-1) !== 'xlsx' && p.errors.length) throw p.errors[0];
 	assert.equal(p.events.at(-1), 'xlsx');
 	assert.equal(p.errors.length, 1);
+	p.card.ufCrm233ShiftSubmissionId = 'added-after-excel';
+	p.card.ufCrm233ShiftReportVersion = 3;
 	p.reconnect();
 	const restarted = p.queue();
 	await restarted.poll();
@@ -420,6 +422,8 @@ test('с сохранёнными диапазонами до Excel обрыв �
 	assert.equal(uploads.size, 4);
 	assert.equal(saved.size, 2);
 	assert.equal(p.events.at(-1), 'xlsx-rejected');
+	p.card.ufCrm233ShiftSubmissionId = 'late';
+	p.card.ufCrm233ShiftReportVersion = 2;
 	const before = p.events.length;
 	p.reconnect();
 	const next = p.queue({ jobs });
