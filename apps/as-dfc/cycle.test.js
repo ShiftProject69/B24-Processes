@@ -534,3 +534,81 @@ test('восемь ставок: 8 PDF, 10 страниц, 18 единиц и о
 	const restored = await readReportCalculation(xlsx, inventory);
 	assert.deepEqual((await createReports(restored, book.created)).pdf, pdf);
 });
+
+test('составной PDF, переводы и две копии: повтор после Excel не удваивает начисления', async () => {
+	const { complexRateInputs } = await import('./fixtures/eight-rates.js');
+	const inputs = await complexRateInputs();
+	const doc = (kind, language, ...numbers) => ({
+		kind, currency: kind === 'invoice' ? 'EUR' : null,
+		pages: numbers.map(number => ({ number, language }))
+	});
+	const bill = doc('invoice', 'other', 1);
+	const labels = [
+		[doc('invoice', 'other', 1, 2, 3), doc('invoice', 'other', 4),
+			doc('contract', 'pl', 5), doc('statement', 'pl', 6)],
+		[doc('contract', 'pl', 1)], [doc('contract', 'other', 1)], [bill], [bill]
+	];
+	let calls = 0;
+	const p = pilot('xlsx', false, { createResponse: async request => {
+		const i = calls++;
+		assert.ok(Buffer.from(request.input[0].content[1].file_data.split(',')[1], 'base64').equals(inputs[i].data));
+		return answer({ documents: labels[i], issues: [] });
+	} }, undefined, { inputs, documentCount: 5 });
+	p.card.ufCrm233ShiftIntakeState = 10323;
+	const queue = p.queue();
+	await queue.poll();
+	await queue.whenIdle();
+	assert.equal(p.events.at(-1), 'xlsx');
+	assert.equal(p.card.stageId, start);
+	assert.equal(p.card[unitsField], null);
+	p.reconnect();
+	const retry = p.queue();
+	await retry.poll();
+	await retry.whenIdle();
+	assert.equal(p.errors.length, 1);
+	assert.equal(calls, 5);
+	assert.equal(p.card.stageId, nextStage);
+	assert.equal(p.card[unitsField], 17);
+	assert.equal(p.card[documentField].length, 5);
+	assert.equal(p.card[reportField].length, 2);
+	const [xlsx, pdf] = p.card[reportField].map(r => p.files.get(r.id).data);
+	const book = new ExcelJS.Workbook();
+	await book.xlsx.load(xlsx);
+	const [summary, files, lines] = book.worksheets;
+	assert.deepEqual([summary.getCell('B2').value, summary.getCell('B3').value,
+		summary.getCell('B4').result, summary.getCell('B5').result], [5, 8, 10, 17]);
+	assert.deepEqual(inputs.map((_, i) => files.getCell('D' + (i + 2)).result), [7, 2, 4, 2, 2]);
+	assert.notEqual(files.getCell('A5').value, files.getCell('A6').value);
+	assert.equal(lines.rowCount, 9);
+	assert.deepEqual(Array.from({ length: 8 }, (_, i) => lines.getCell('H' + (i + 2)).result), [2, 2, 2, 1, 2, 4, 2, 2]);
+	assert.deepEqual([2, 3, 4, 5].map(i => lines.getCell('D' + i).value), ['1, 2, 3', '4', '5', '6']);
+	assert.match(lines.getCell('E6').value, /Page in Polish/);
+	assert.match(lines.getCell('E7').value, /Non-Polish page/);
+	const inventory = await buildInventory(inputs.map((file, i) => ({ ...file, id: i + 1 })));
+	const restored = await readReportCalculation(xlsx, inventory);
+	assert.deepEqual((await createReports(restored, book.created)).pdf, pdf);
+});
+
+test('нечитаемый скан после фактуры: замечание модели блокирует частичный итог и оба рапорта', async () => {
+	const { default: sharp } = await import('sharp');
+	const data = await sharp({ create: { width: 640, height: 900, channels: 3, background: '#eeeeee' } }).png().toBuffer();
+	const inputs = [{ name: '01.pdf', data: invoice }, { name: '02.png', data }];
+	const types = [];
+	const p = pilot(null, false, { createResponse: async request => {
+		const type = request.input[0].content[1].type;
+		types.push(type);
+		return answer(type === 'input_image' ? { documents: [], issues: ['Unreadable page'] }
+			: { documents: [invoiceDoc], issues: [] });
+	} }, undefined, { inputs, documentCount: 2 });
+	p.card.ufCrm233ShiftIntakeState = 10323;
+	const queue = p.queue();
+	await queue.poll();
+	await queue.whenIdle();
+	assert.deepEqual(types, ['input_file', 'input_image']);
+	assert.equal(p.errors.length, 1);
+	assert.match(p.errors[0].message, /ручной проверки/);
+	assert.equal(p.card[documentField].length, 2);
+	assert.equal(p.card[unitsField], null);
+	assert.deepEqual(p.card[reportField], []);
+	assert.equal(p.card.stageId, start);
+});

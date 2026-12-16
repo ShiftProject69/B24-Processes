@@ -26,8 +26,12 @@ const examples = [
 		'The folders are now in the cabinet in the meeting room.']]
 ];
 
-export async function eightRateInputs() {
-	return Promise.all(examples.map(async (pages, index) => {
+export function eightRateInputs() {
+	return renderInputs(examples);
+}
+
+function renderInputs(samples) {
+	return Promise.all(samples.map(async (pages, index) => {
 		const content = pages.flatMap(([title, ...lines], i) => [
 			{ text: title, bold: true, fontSize: 20, pageBreak: i ? 'before' : undefined },
 			...lines.map(text => ({ text, margin: [0, 16, 0, 0] })),
@@ -39,4 +43,21 @@ export async function eightRateInputs() {
 		doc.end();
 		return { name: 'sample-0' + (index + 1) + '.pdf', data: await data };
 	}));
+}
+
+export async function complexRateInputs() {
+	const [invoice, polishContract, statement] = [examples[1], examples[2][0], examples[4][0]];
+	const englishContract = examples[3][0];
+	const secondInvoice = ['Invoice TEST/03', 'Seller: Example A    Buyer: Example B',
+		'Translation services    100.00 EUR', 'VAT 23%: 23.00 EUR (equivalent 99.36 PLN)',
+		'Currency of payment: EUR', 'Total due: 123.00 EUR'];
+	const [mixed, full, partial, copy] = await renderInputs([
+		[...invoice, secondInvoice, polishContract, statement],
+		[[...polishContract, ...englishContract]],
+		[['Service agreement / Umowa o świadczenie usług', ...englishContract.slice(1),
+			'3. The contractor shall submit a written progress report every Monday.',
+			'4. Any amendment must be signed by both parties.']],
+		[secondInvoice]
+	]);
+	return [mixed, full, partial, copy, { ...copy }];
 }
