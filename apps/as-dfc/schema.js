@@ -1,8 +1,14 @@
+import { manualStage, states } from './processing-status.js';
 import { archiveField, documentField, sourceField } from './upload.js';
 import { nextStage, reportField, unitsField } from './publish.js';
 import { stageId, statusField } from './queue.js';
 
 const expectedFields = [
+	['ufCrm233DfcStatus', ['enumeration'], false],
+	['ufCrm233DfcProgress', ['string'], false],
+	['ufCrm233DfcUpdated', ['datetime'], false],
+	['ufCrm233DfcNextRetry', ['datetime'], false],
+	['ufCrm233DfcIssue', ['string'], false],
 	[sourceField, ['file'], true],
 	[archiveField, ['file'], true],
 	[documentField, ['file'], true],
@@ -34,7 +40,13 @@ export async function verifySchema(client) {
 		throw new Error(`AS:DFC ${statusField}: отсутствует статус готовности 10323`);
 	}
 
-	const missing = new Set([stageId, nextStage]);
+	const options = result.fields.ufCrm233DfcStatus.items;
+	for (const value of Object.values(states)) {
+		if (!options?.some(option => Number(option.ID) === value)) {
+			throw new Error('AS:DFC ufCrm233DfcStatus: отсутствует вариант ' + value);
+		}
+	}
+	const missing = new Set([stageId, manualStage, nextStage]);
 	let start = 0;
 	do {
 		const page = await client.DoRequest('crm.status.list', {

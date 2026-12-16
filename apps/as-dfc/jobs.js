@@ -1,10 +1,14 @@
+import { failureStatus, manualStage } from './processing-status.js';
 import { atStage, failureInfo } from './diagnostics.js';
 import { createHash } from 'node:crypto';
 import { isReady, stageId, nextStage } from './queue.js';
 import { documentProgress } from './progress.js';
 import { sourceVersion } from './upload.js';
 
-const eligible = `NOT requires_review AND (next_retry_at IS NULL OR next_retry_at <= now())
+// A paused job can still owe CRM a notification. Only publish its status, never reprocess files.
+const pendingReview = `requires_review AND step = 'publishing' AND status = 'interrupted'
+	AND last_progress_at > now() - interval '72 hours'`;
+const eligible = `(${pendingReview}) OR NOT requires_review AND (next_retry_at IS NULL OR next_retry_at <= now())
 	AND (status = 'waiting' OR
 	(status IN ('active', 'interrupted') AND last_progress_at > now() - interval '72 hours'))`;
 
@@ -55,14 +59,15 @@ export function createJobStore(pool) {
 				await db.query(`UPDATE as_dfc.jobs SET status = 'interrupted', error_code = 'EXPIRED',
 					failed_at=now(), error_stage='RECOVERY', error_position=NULL, error_scope=NULL, next_retry_at=NULL
 					WHERE card_id = $1 AND status = 'active' AND last_progress_at <= now() - interval '72 hours'`, [id]);
-				const { rows: [job] } = await db.query(`SELECT id, status, source_hash, next_retry_at FROM as_dfc.jobs
+				const { rows: [job] } = await db.query(`SELECT id, status, source_hash, next_retry_at, requires_review, error_code, error_scope, error_position FROM as_dfc.jobs
 					WHERE card_id = $1 AND (${eligible})`, [id]);
 				if (!job) return;
 				async function update(set, ...values) {
 					if (lost) throw new Error('AS:DFC: потеряно соединение с очередью');
-					const result = await db.query(`UPDATE as_dfc.jobs SET ${set} WHERE id = $1 AND status <> 'completed'`,
+					const result = await db.query(`UPDATE as_dfc.jobs SET ${set} WHERE id = $1 AND status <> 'completed' RETURNING next_retry_at`,
 						[job.id, ...values]);
 					if (result.rowCount !== 1) throw new Error('AS:DFC: задание изменилось');
+					return result.rows?.[0]?.next_retry_at;
 				}
 				await work(job, {
 					progress: documentProgress(db, job.id),
@@ -71,11 +76,13 @@ export function createJobStore(pool) {
 						last_progress_at = CASE WHEN source_hash IS NULL THEN now() ELSE last_progress_at END`,
 						hash, item.ufCrm233ShiftSubmissionId, item.ufCrm233ShiftReportVersion),
 					interrupt: (code, info = {}) => update(`status=CASE WHEN $3 THEN 'interrupted' ELSE $4 END,
+						step=CASE WHEN $9 THEN 'publishing' WHEN $3 THEN NULL ELSE step END,
 						error_code=$2, requires_review=$3, failed_at=now(), error_stage=$5,
 						error_scope=$6, error_position=$7, attempt_count=attempt_count+$8,
 						next_retry_at=CASE WHEN $3 THEN NULL ELSE now()+interval '5 minutes' END`,
 						code, info.review ?? false, info.waiting ? 'waiting' : 'interrupted',
-						info.stage ?? 'CHECK_CARD', info.scope ?? null, info.position ?? null, info.beforeStart ? 1 : 0),
+						info.stage ?? 'CHECK_CARD', info.scope ?? null, info.position ?? null, info.beforeStart ? 1 : 0, info.publishReview ?? false),
+					reviewSent: () => update('step=NULL'),
 					wait: () => update('next_retry_at=NULL'),
 					complete: units => update(`status = 'completed', step = NULL, next_retry_at=NULL,
 						total_units = $2, completed_at = now(), last_progress_at = now()`, units)
@@ -87,34 +94,71 @@ export function createJobStore(pool) {
 	};
 }
 
-export async function processJob(store, client, id, onReady) {
+const hashVersion = version => createHash('sha256').update(version).digest('hex');
+
+export async function processJob(store, client, id, onReady, report) {
 	await store.run(id, async (job, save) => {
+		if (job.requires_review) {
+			const { result: { item } } = await client.DoRequest('crm.item.get', { entityTypeId:1134, id });
+			if (!item || Number(item.id) !== id || Number(item.categoryId) !== 395) return;
+			if (item.stageId === manualStage) return save.reviewSent();
+			if (item.stageId !== stageId || !report) return;
+			const version = sourceVersion(item);
+			if (job.source_hash && job.source_hash !== hashVersion(version)) return;
+			const info = { review:true, scope:job.error_scope, position:job.error_position };
+			if (await report(failureStatus(job.error_code, info), version)) await save.reviewSent();
+			return;
+		}
 		let activated = false;
+		let version;
+		let finished = false;
+		async function interrupt(code, info) {
+			const publishReview = Boolean(report && info.review && !finished);
+			const retry = await save.interrupt(code, { ...info, publishReview });
+			if (!report || finished) return;
+			try {
+				const sent = await report(failureStatus(code, info, retry), version);
+				if (sent && publishReview) await save.reviewSent();
+			} catch {
+				// The original diagnosis stays intact. A pending manual transition is retried on poll.
+				console.error('AS:DFC: не удалось подтвердить состояние карточки', id);
+			}
+		}
 		const waiting = job.status === 'waiting';
 		try {
 			const { result: { item } } = await atStage('CHECK_CARD', () =>
 				client.DoRequest('crm.item.get', { entityTypeId: 1134, id }), { code:'CARD_READ_FAILED' });
-			const finished = item?.stageId === nextStage && Boolean(job.source_hash);
+			finished = item?.stageId === nextStage && Boolean(job.source_hash);
 			if (Number(item?.id) !== id || Number(item.categoryId) !== 395 ||
 				(item.stageId !== stageId && !finished)) return await save.interrupt('STAGE_CHANGED', { review:true, beforeStart:true });
 			if (!isReady(item, finished ? nextStage : stageId)) {
-				if (!waiting) await save.interrupt('NOT_READY', { beforeStart:true });
-				else if (job.next_retry_at) await save.wait();
+				if (!waiting) await interrupt('NOT_READY', { beforeStart:true });
+				else {
+					if (job.next_retry_at) await save.wait();
+					await report?.({ state:'waiting', progress:'Ожидание документов' });
+				}
 				return;
 			}
-			const version = sourceVersion(item);
-			const hash = createHash('sha256').update(version).digest('hex');
-			if (job.source_hash && job.source_hash !== hash) return await save.interrupt('SOURCE_CHANGED', { review:true, beforeStart:true });
+			version = sourceVersion(item);
+			const hash = hashVersion(version);
+			if (job.source_hash && job.source_hash !== hash) return interrupt('SOURCE_CHANGED', { review:true, beforeStart:true });
+			async function show(state, progress) {
+				if (report && !await report({ state, progress }, version)) throw new Error('Состояние карточки изменилось');
+			}
+			if (waiting) await show('queued', 'Комплект готов к обработке');
 			await save.activate(hash, item);
 			activated = true;
-			const result = await onReady(id, { version, finished, progress: save.progress });
+			const showProgress = finished || !report ? undefined : text => show('processing', text);
+			await showProgress?.('Подготовка и загрузка документов');
+			const result = await onReady(id, { version, finished, progress: save.progress, showProgress });
 			if (result?.stageId !== nextStage || !Number.isSafeInteger(result.units) || result.units < 0) {
 				throw new Error('AS:DFC: не подтверждён результат');
 			}
+			await show('completed', 'Расчёт и рапорты подтверждены');
 			await save.complete(result.units);
 		} catch (error) {
 			const info = failureInfo(error);
-			await save.interrupt(info?.code ?? 'PROCESSING_FAILED', {
+			await interrupt(info?.code ?? 'PROCESSING_FAILED', {
 				...info, stage: info?.stage ?? (activated ? 'PROCESSING' : 'CHECK_CARD'),
 				waiting: waiting && !activated, beforeStart: !activated
 			});

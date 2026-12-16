@@ -236,9 +236,11 @@ export async function classifyPackage(attachments, options) {
 
 export async function classifyInventory(inventory, readDocument, options) {
 	const run = classificationRun(options);
+	let done = 0;
 	for (const row of inventory) {
 		const data = await readDocument(row);
 		await run.onDocument(row, data);
+		await options.onProgress?.(++done);
 	}
 	return run.result();
 }

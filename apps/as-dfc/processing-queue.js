@@ -1,3 +1,4 @@
+import { statusWriter } from './processing-status.js';
 import { inventoryByteLimit } from './inventory.js';
 import { processJob } from './jobs.js';
 import { createQueue } from './queue.js';
@@ -50,5 +51,5 @@ export function createProcessingQueue({ client, jobs, ids, write = false, portal
 	}
 	if (jobs && (!write || !classification || ids)) throw new Error('Для очереди PostgreSQL нужен полный цикл по вебхуку');
 	return createQueue({ client, ids, onReady, onError, jobs,
-		runJob: id => processJob(jobs, client, id, onReady) });
+		runJob: id => processJob(jobs, client, id, onReady, statusWriter(client, id)) });
 }

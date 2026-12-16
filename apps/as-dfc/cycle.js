@@ -34,6 +34,9 @@ export function createCycle({ client, readFile, upload, classification, reconcil
 		if (!result && job?.finished) throw new Error('На второй стадии отсутствует расчёт');
 		if (!result) {
 			const byId = new Map(files(current, documentField).map(f => [String(f.id), f]));
+			const count = uploaded.inventory.length;
+			let lastUpdate = Date.now();
+			await job?.showProgress?.('Проверено документов 0 из ' + count);
 			result = await classifyInventory(uploaded.inventory, async row => {
 				const { data } = await atStage('READ_DOCUMENT', () => readFile(byId.get(String(row.fileId))),
 					{ scope:'document', position:row.position, code:'DOWNLOAD_FAILED' });
@@ -41,12 +44,18 @@ export function createCycle({ client, readFile, upload, classification, reconcil
 					throw new Error('Файл для классификации расходится с описью');
 				}
 				return data;
-			}, { model, stopOnReview:true, progress: job?.progress, createResponse: async request => {
+			}, { model, onProgress: job?.showProgress && (async done => {
+				// Limit CRM writes for many small files, but refresh during long runs.
+				if (done !== count && Date.now() - lastUpdate < 15000) return;
+				await job.showProgress('Проверено документов ' + done + ' из ' + count);
+				lastUpdate = Date.now();
+			}), stopOnReview:true, progress: job?.progress, createResponse: async request => {
 				await currentCard();
 				return createResponse(request);
 			} });
 		}
 		if (result.units === null) throw new Error('Расчёт требует ручной проверки');
+		await job?.showProgress?.('Подготовка рапортов. Проверено документов ' + uploaded.inventory.length + ' из ' + uploaded.inventory.length);
 		return atStage('PUBLISH', () => publish(id, uploaded, result), { code:'PUBLICATION_FAILED' });
 	};
 }

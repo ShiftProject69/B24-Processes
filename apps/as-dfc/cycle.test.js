@@ -30,6 +30,7 @@ function pilot(interrupt, review = false, classifier, validateInventory, sample)
 		});
 	}
 	const events = [];
+	const statusUpdates = [];
 	const errors = [];
 	let offline = false;
 	const client = { async DoRequest(method, args) {
@@ -39,6 +40,11 @@ function pilot(interrupt, review = false, classifier, validateInventory, sample)
 		assert.equal(args.id, 7);
 		if (method === 'crm.item.get') return { result: { item: structuredClone(card) } };
 		assert.equal(method, 'crm.item.update');
+		if (args.fields.ufCrm233DfcStatus) {
+			statusUpdates.push(args.fields);
+			Object.assign(card, args.fields);
+			return { result: { item: structuredClone(card) } };
+		}
 		assert.equal(card.ufCrm233ShiftIntakeState, 10323);
 		const [[field, value]] = Object.entries(args.fields);
 		assert.equal(Object.keys(args.fields).length, 1);
@@ -83,7 +89,7 @@ function pilot(interrupt, review = false, classifier, validateInventory, sample)
 			} }
 		});
 	}
-	return { card, queue, events, errors, files, reconnect() { offline = false; } };
+	return { card, queue, events, errors, files, statusUpdates, reconnect() { offline = false; } };
 }
 
 test('от HTTP-вебхука до второй стадии после потери ответа XLSX и нового экземпляра очереди', async t => {
@@ -358,6 +364,7 @@ test('сохранённый вебхук после перезапуска и �
 	await Promise.all([first.enqueue(7), first.enqueue(7)]);
 	await first.whenIdle();
 	assert.equal(job.status, 'waiting');
+	assert.equal(p.card.ufCrm233DfcStatus, 10335);
 	assert.deepEqual(p.events, []);
 	p.card.ufCrm233ShiftIntakeState = 10323;
 	const second = p.queue({ jobs });
@@ -379,8 +386,12 @@ test('сохранённый вебхук после перезапуска и �
 	await third.whenIdle();
 	assert.equal(job.status, 'completed', p.errors.at(-1)?.message);
 	assert.equal(job.units, 9);
+	assert.equal(p.card.ufCrm233DfcStatus, 10345);
+	assert.ok(p.statusUpdates.some(f => f.ufCrm233DfcProgress === 'Проверено документов 2 из 2'));
+	const updates = p.statusUpdates.length;
 	await third.enqueue(7);
 	await third.whenIdle();
+	assert.equal(p.statusUpdates.length, updates);
 	assert.deepEqual(p.events, events);
 });
 

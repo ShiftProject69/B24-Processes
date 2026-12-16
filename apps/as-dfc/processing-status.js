@@ -1,0 +1,86 @@
+import { stageId, nextStage, isReady } from './queue.js';
+import { sourceVersion } from './upload.js';
+
+export const manualStage = 'DT1134_395:UC_WXMD08';
+export const states = {
+	waiting: 10335, queued: 10337, processing: 10339, retry: 10341, review: 10343, completed: 10345
+};
+
+const reasons = {
+	ARCHIVE_INVALID: 'Не удалось распаковать архив. Проверьте архив или запросите новую копию.',
+	MAIL_INVALID: 'Не удалось разобрать письмо. Проверьте письмо и вложения.',
+	INPUT_INVALID: 'Не удалось собрать опись. Проверьте формат и размер вложений.',
+	DOCUMENT_UNREADABLE: 'Не удалось прочитать документ. Проверьте файл или запросите читаемую копию.',
+	REVIEW_REQUIRED: 'Не удалось однозначно определить тариф. Проверьте документ и расчёт.',
+	OPENAI_REJECTED: 'Сервис отклонил запрос. Передайте информацию в поддержку.',
+	SOURCE_CHANGED: 'Состав вложений изменился. Сверьте комплект перед повторным запуском.',
+	ACCESS_DENIED: 'Нет доступа к сервису. Требуется проверка прав поддержкой. Действия менеджера не требуются.',
+	TIMEOUT: 'Время ожидания ответа истекло.',
+	RATE_LIMIT: 'Сервис временно ограничил число запросов.',
+	SERVICE_UNAVAILABLE: 'Сервис временно недоступен.',
+	DOWNLOAD_FAILED: 'Не удалось скачать файл.',
+	NOT_READY: 'Изменился статус готовности документов.',
+	PUBLICATION_FAILED: 'Не удалось подтвердить публикацию результата.',
+	ZIP_NOT_CONFIRMED: 'Не удалось подтвердить загрузку архива.',
+	DOCUMENT_NOT_CONFIRMED: 'Не удалось подтвердить загрузку документа.',
+	OPENAI_FAILED: 'Не удалось получить ответ сервиса классификации.',
+	CARD_READ_FAILED: 'Не удалось прочитать карточку.'
+};
+
+export function failureStatus(code, info, retryAt) {
+	const label = { source:'Вложение', archive:'ZIP-часть', document:'Документ' }[info.scope];
+	const where = label && Number.isSafeInteger(info.position) && info.position > 0
+		? label + ' № ' + info.position + '. ' : '';
+	const reason = reasons[code] ?? 'Не удалось подтвердить результат обработки.';
+	return {
+		state: info.review ? 'review' : 'retry',
+		progress: info.review ? 'Обработка приостановлена' : 'Ожидание повторной попытки',
+		issue: where + reason + (info.review ? ' Автоповторы остановлены.' : ' Сервер повторит попытку автоматически.'),
+		retryAt
+	};
+}
+
+function timestamp(date) {
+	return new Date(date).toISOString().replace(/\.\d{3}Z$/, '+00:00');
+}
+
+function sameDate(a, b) {
+	return b ? Date.parse(a) === Date.parse(b) : !a;
+}
+
+export function statusWriter(client, id) {
+	const target = { entityTypeId: 1134, id };
+	const read = async () => (await client.DoRequest('crm.item.get', target)).result.item;
+	return async ({ state, progress, issue = '', retryAt }, version) => {
+		const expected = state === 'completed' ? nextStage : stageId;
+		const destination = state === 'review' ? manualStage : expected;
+		const matches = item => Number(item?.id) === id && Number(item.categoryId) === 395 &&
+			(version === undefined || sourceVersion(item) === version);
+		const current = await read();
+		if (!matches(current) || current.stageId !== expected) return false;
+		if (version !== undefined && !isReady(current, expected)) return false;
+		const fields = {
+			ufCrm233DfcStatus: states[state],
+			ufCrm233DfcProgress: progress,
+			ufCrm233DfcUpdated: timestamp(Date.now()),
+			ufCrm233DfcNextRetry: retryAt ? timestamp(retryAt) : '',
+			ufCrm233DfcIssue: issue
+		};
+		if (destination !== expected) fields.stageId = destination;
+		// A timeout may happen after CRM commits the update. Never blindly replay a transition.
+		try {
+			await client.DoRequest('crm.item.update', { ...target, fields });
+		} catch {
+			// Confirm the actual state below, including when the response was lost.
+		}
+		const item = await read();
+		if (!matches(item) || item.stageId !== destination ||
+			Number(item.ufCrm233DfcStatus) !== states[state] || item.ufCrm233DfcProgress !== progress ||
+			(item.ufCrm233DfcIssue || '') !== issue ||
+			!sameDate(item.ufCrm233DfcUpdated, fields.ufCrm233DfcUpdated) ||
+			!sameDate(item.ufCrm233DfcNextRetry, fields.ufCrm233DfcNextRetry)) {
+			throw new Error('AS:DFC: обновление состояния не подтверждено');
+		}
+		return true;
+	};
+}
