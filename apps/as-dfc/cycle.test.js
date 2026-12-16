@@ -485,3 +485,52 @@ test('сводка карточки: один ZIP и один PDF дают тр�
 	assert.deepEqual(regenerated.pdf, report);
 	assert.deepEqual(regenerated.xlsx, xlsx);
 });
+
+test('восемь ставок: 8 PDF, 10 страниц, 18 единиц и одна ставка за три страницы фактуры', async () => {
+	const { eightRateInputs } = await import('./fixtures/eight-rates.js');
+	const inputs = await eightRateInputs();
+	const expected = [1, 2, 2, 4, 1, 2, 2, 4];
+	const pageCounts = [1, 3, 1, 1, 1, 1, 1, 1];
+	const labels = [
+		['invoice', 'PLN', 'pl'], ['invoice', 'EUR', 'other'],
+		['contract', null, 'pl'], ['contract', null, 'other'],
+		['statement', null, 'pl'], ['statement', null, 'other'],
+		['other', null, 'pl'], ['other', null, 'other']
+	];
+	const seen = new Set();
+	const p = pilot(null, false, { createResponse: async request => {
+		const bytes = Buffer.from(request.input[0].content[1].file_data.split(',')[1], 'base64');
+		const i = inputs.findIndex(file => file.data.equals(bytes));
+		assert.ok(i >= 0 && !seen.has(i));
+		seen.add(i);
+		const [kind, currency, language] = labels[i];
+		const pages = Array.from({ length: pageCounts[i] }, (_, j) => ({ number: j + 1, language }));
+		return answer({ documents: [{ kind, currency, pages }], issues: [] });
+	} }, undefined, { inputs, documentCount: 8 });
+	p.card.ufCrm233ShiftIntakeState = 10323;
+	const queue = p.queue();
+	await queue.poll();
+	await queue.whenIdle();
+	if (p.errors.length) throw p.errors[0];
+	assert.equal(seen.size, 8);
+	assert.equal(p.card.stageId, nextStage);
+	assert.equal(p.card[unitsField], 18);
+	const [xlsx, pdf] = p.card[reportField].map(r => p.files.get(r.id).data);
+	const book = new ExcelJS.Workbook();
+	await book.xlsx.load(xlsx);
+	const [summary, files, lines] = book.worksheets;
+	assert.deepEqual([summary.getCell('B2').value, summary.getCell('B3').value,
+		summary.getCell('B4').result, summary.getCell('B5').result], [8, 8, 10, 18]);
+	assert.equal(files.rowCount, 9);
+	assert.equal(lines.rowCount, 9);
+	for (const [i, units] of expected.entries()) {
+		const path = String(i + 1).padStart(4, '0') + '/' + inputs[i].name;
+		const f = files.getRow(i + 2), r = lines.getRow(i + 2);
+		assert.deepEqual([f.getCell(1).value, f.getCell(3).value, f.getCell(4).result], [path, pageCounts[i], units]);
+		assert.deepEqual([r.getCell(1).value, r.getCell(4).value, r.getCell(6).value, r.getCell(7).value, r.getCell(8).result],
+			[path, i === 1 ? '1, 2, 3' : '1', 1, units, units]);
+	}
+	const inventory = await buildInventory(inputs.map((file, i) => ({ ...file, id: i + 1 })));
+	const restored = await readReportCalculation(xlsx, inventory);
+	assert.deepEqual((await createReports(restored, book.created)).pdf, pdf);
+});
