@@ -27,14 +27,19 @@ test('две присланные копии фактуры в EUR оплачи�
 });
 
 test('полный и частичный переводы: одна ставка на страницу', async () => {
-	const data = await samplePdf(['Umowa. / Contract.', 'Umowa. Additional terms apply.']);
+	const data = await samplePdf([
+		'Dostawa w terminie 14 dni. / Delivery within 14 days.',
+		'Umowa / Contract. Delivery within 14 days.',
+		'Umowa / Contract. Dostawa w terminie 14 dni.'
+	]);
 	const result = await classifyPackage([{id:1, name:'translation.pdf', data}], { model:'mock', createResponse:async req => {
-		assert.match(req.instructions,/Полный перевод польского текста тарифицируется как pl/);
-		assert.match(req.instructions,/При частичном переводе выбери наиболее вероятный язык/);
-		return answer({documents:[{kind:'contract',currency:null,pages:pages('pl','other')}],issues:[]});
+		assert.match(req.instructions,/полностью переведён на другой язык, выбери pl один раз/);
+		assert.match(req.instructions,/При частичном переводе выбери язык основной части/);
+		assert.match(req.instructions,/условиях только на английском выбери other, при условиях только на польском — pl/);
+		return answer({documents:[{kind:'contract',currency:null,pages:pages('pl','other','pl')}],issues:[]});
 	}});
-	assert.deepEqual(result.files[0].documents[0].lines.map(line => line.units),[2,4]);
-	assert.equal(result.units,6);
+	assert.deepEqual(result.files[0].documents[0].lines.map(line => line.units),[2,4,2]);
+	assert.equal(result.units,8);
 });
 
 test('PDF свыше 50 МБ: фактура через границу и следующая фактура той же валюты', async () => {
