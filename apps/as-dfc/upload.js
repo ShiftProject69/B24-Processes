@@ -40,7 +40,7 @@ export function createFileUploader({ client, readFile, zipField, partLimit, vali
 	}
 	const active = new Map();
 
-	async function upload(id, { version: expected, finished = false, progress } = {}) {
+	async function upload(id, { version: expected, finished = false, progress, beforeUpload, assertCurrent } = {}) {
 		const stage = finished ? nextStage : stageId;
 		const target = { entityTypeId: 1134, id };
 		const read = async () => (await client.DoRequest('crm.item.get', target)).result.item;
@@ -52,7 +52,7 @@ export function createFileUploader({ client, readFile, zipField, partLimit, vali
 		function checkCard(item) {
 			if (!isReady(item, stage) || sourceVersion(item) !== version) throw new Error('Стадия, статус или отправка изменились');
 		}
-		const { ensureFile, checkFields } = verifiedFiles({ client, readFile, destinations, initial, target, read, checkCard, reconcileDelayMs });
+
 
 		async function* attachments() {
 			for (const [index, file] of files(initial, sourceField).entries()) {
@@ -65,6 +65,11 @@ export function createFileUploader({ client, readFile, zipField, partLimit, vali
 			() => buildZipParts(attachments(), partLimit, { planOnly: true }), { code:'INPUT_INVALID', review:true });
 		if (!inventory.length) throw new Error('Пустая опись');
 		validateInventory?.(inventory);
+		await beforeUpload?.();
+		const baseline = beforeUpload ? await read() : initial;
+		checkCard(baseline);
+		const { ensureFile, checkFields } = verifiedFiles({ client, readFile, destinations, initial:baseline,
+			target, read, checkCard, reconcileDelayMs, assertCurrent });
 		await progress?.inventory(inventory, parts);
 		const fingerprint = digest(JSON.stringify([version, inventory])).slice(0, 16);
 		const confirmed = [];

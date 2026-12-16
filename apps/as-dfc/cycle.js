@@ -51,11 +51,17 @@ export function createCycle({ client, readFile, upload, classification, reconcil
 				lastUpdate = Date.now();
 			}), stopOnReview:true, progress: job?.progress, createResponse: async request => {
 				await currentCard();
-				return createResponse(request);
+				job?.assertConnected?.();
+				const response = await createResponse(request);
+				if (job?.assertCurrent) {
+					await job.assertCurrent();
+					await currentCard();
+				}
+				return response;
 			} });
 		}
 		if (result.units === null) throw new Error('Расчёт требует ручной проверки');
 		await job?.showProgress?.('Подготовка рапортов. Проверено документов ' + uploaded.inventory.length + ' из ' + uploaded.inventory.length);
-		return atStage('PUBLISH', () => publish(id, uploaded, result), { code:'PUBLICATION_FAILED' });
+		return atStage('PUBLISH', () => publish(id, uploaded, result, job), { code:'PUBLICATION_FAILED' });
 	};
 }

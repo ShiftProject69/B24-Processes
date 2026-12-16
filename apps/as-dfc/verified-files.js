@@ -8,7 +8,7 @@ export function files(item, field) {
 	return values;
 }
 
-export function verifiedFiles({ client, readFile, destinations, initial, target, read, checkCard, reconcileDelayMs }) {
+export function verifiedFiles({ client, readFile, destinations, initial, target, read, checkCard, reconcileDelayMs, assertCurrent }) {
 	const saved = new Map(destinations.map(field => [field, files(initial, field)]));
 	const signatures = new Map();
 
@@ -49,6 +49,7 @@ export function verifiedFiles({ client, readFile, destinations, initial, target,
 
 		const values = previous.map(file => ({ id: file.id }));
 		values.push([name, data.toString('base64')]);
+		await assertCurrent?.();
 		let writeError;
 		try {
 			await client.DoRequest('crm.item.update', { ...target, fields: { [field]: values } });

@@ -35,7 +35,7 @@ export function checkUploadedFiles(item, uploaded) {
 export function createPublisher({ client, readFile, reconcileDelayMs = 1000 }) {
 	const active = new Set();
 
-	async function publish(id, uploaded, result) {
+	async function publish(id, uploaded, result, job) {
 		const target = { entityTypeId: 1134, id };
 		const read = async () => (await client.DoRequest('crm.item.get', target)).result.item;
 		const initial = await read();
@@ -68,7 +68,7 @@ export function createPublisher({ client, readFile, reconcileDelayMs = 1000 }) {
 		}
 		const reports = await createReports(result, reportDate, context);
 		const prefix = reportPrefix(id, uploaded.version);
-		const writer = verifiedFiles({ client, readFile, destinations: [reportField], initial, target, read, checkCard, reconcileDelayMs });
+		const writer = verifiedFiles({ client, readFile, destinations: [reportField], initial, target, read, checkCard, reconcileDelayMs, assertCurrent:job?.assertCurrent });
 		const hasTotal = item => {
 			const value = item[unitsField];
 			return (typeof value === 'number' || (typeof value === 'string' && value.trim() !== '')) && Number(value) === result.units;
@@ -76,10 +76,12 @@ export function createPublisher({ client, readFile, reconcileDelayMs = 1000 }) {
 		const emptyTotal = item => Object.hasOwn(item, unitsField) && [null, ''].includes(item[unitsField]);
 		async function verifyReports(allowAdd) {
 			for (const ext of ['xlsx', 'pdf']) {
-				await writer.ensureFile(reportField, prefix + '-расчёт.' + ext, reports[ext], digest(reports[ext]), allowAdd);
+				const fileId = await writer.ensureFile(reportField, prefix + '-расчёт.' + ext, reports[ext], digest(reports[ext]), allowAdd);
+				if (allowAdd && !files(initial, reportField).some(f => String(f.id) === String(fileId))) await job?.reportFile?.(fileId);
 			}
 		}
 		async function writeThenRead(fieldsToWrite) {
+			await job?.assertCurrent?.();
 			try {
 				await client.DoRequest('crm.item.update', { ...target, fields: fieldsToWrite });
 			} catch {
@@ -98,6 +100,7 @@ export function createPublisher({ client, readFile, reconcileDelayMs = 1000 }) {
 			if (finished || !emptyTotal(current)) throw new Error('Конфликт итога');
 			current = await writeThenRead({ [unitsField]: result.units });
 			if (!hasTotal(current)) throw new Error('Запись итога не подтверждена');
+			await job?.recordTotal?.(result.units);
 		}
 
 		writer.refresh();
@@ -113,11 +116,11 @@ export function createPublisher({ client, readFile, reconcileDelayMs = 1000 }) {
 		return { stageId: current.stageId, units: result.units };
 	}
 
-	return async (id, uploaded, result) => {
+	return async (id, uploaded, result, job) => {
 		const key = String(id);
 		if (active.has(key)) throw new Error('Публикация карточки уже выполняется');
 		active.add(key);
-		try { return await publish(id, uploaded, result); }
+		try { return await publish(id, uploaded, result, job); }
 		finally { active.delete(key); }
 	};
 }

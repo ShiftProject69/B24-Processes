@@ -21,7 +21,7 @@ export async function atStage(stage, work, { scope, position, code, review = fal
 		const status = error?.status;
 		const timeout = error?.name === 'TimeoutError' || error?.cause?.code === 'ETIMEDOUT';
 		if (error instanceof ReviewRequired) {
-			code = 'REVIEW_REQUIRED';
+			code = stage === 'RESET' ? 'OUTPUT_CONFLICT' : 'REVIEW_REQUIRED';
 			review = true;
 		} else if (timeout || status === 408 || status === 429 || status >= 500) {
 			code = timeout || status === 408 ? 'TIMEOUT' : status === 429 ? 'RATE_LIMIT' : 'SERVICE_UNAVAILABLE';

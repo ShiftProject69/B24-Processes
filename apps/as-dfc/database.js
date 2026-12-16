@@ -2,6 +2,7 @@ import { Client, Pool } from 'pg';
 
 const columns = {
 	jobs: {
+		signal_pending: 'bool', review_phase: 'text', previous_archives: '_int8', previous_documents: '_int8', report_ids: '_int8',
 		id: 'uuid', card_id: 'int8', submission_id: 'varchar', submission_version: 'varchar',
 		source_hash: 'text', status: 'text', step: 'text', error_code: 'varchar', total_units: 'int8',
 		attempt_count: 'int4', failed_at: 'timestamptz', error_stage: 'varchar', error_scope: 'varchar',

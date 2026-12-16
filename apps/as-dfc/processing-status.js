@@ -7,6 +7,9 @@ export const states = {
 };
 
 const reasons = {
+	OUTPUT_CONFLICT: 'Не подтверждена принадлежность прежних результатов. Проверьте вложения и итог перед пересчётом.',
+	RESET_FAILED: 'Не удалось подтвердить очистку прежних результатов.',
+	EMPTY_SOURCE: 'В карточке нет исходных документов. Проверьте первичный пакет.',
 	ARCHIVE_INVALID: 'Не удалось распаковать архив. Проверьте архив или запросите новую копию.',
 	MAIL_INVALID: 'Не удалось разобрать письмо. Проверьте письмо и вложения.',
 	INPUT_INVALID: 'Не удалось собрать опись. Проверьте формат и размер вложений.',
@@ -51,8 +54,8 @@ function sameDate(a, b) {
 export function statusWriter(client, id) {
 	const target = { entityTypeId: 1134, id };
 	const read = async () => (await client.DoRequest('crm.item.get', target)).result.item;
-	return async ({ state, progress, issue = '', retryAt }, version) => {
-		const expected = state === 'completed' ? nextStage : stageId;
+	return async ({ state, progress, issue = '', retryAt, manual = false }, version) => {
+		const expected = manual ? manualStage : state === 'completed' ? nextStage : stageId;
 		const destination = state === 'review' ? manualStage : expected;
 		const matches = item => Number(item?.id) === id && Number(item.categoryId) === 395 &&
 			(version === undefined || sourceVersion(item) === version);
@@ -66,6 +69,9 @@ export function statusWriter(client, id) {
 			ufCrm233DfcNextRetry: retryAt ? timestamp(retryAt) : '',
 			ufCrm233DfcIssue: issue
 		};
+		if (current.stageId === destination && Number(current.ufCrm233DfcStatus) === states[state] &&
+			current.ufCrm233DfcProgress === progress && (current.ufCrm233DfcIssue || '') === issue &&
+			sameDate(current.ufCrm233DfcNextRetry, fields.ufCrm233DfcNextRetry)) return true;
 		if (destination !== expected) fields.stageId = destination;
 		// A timeout may happen after CRM commits the update. Never blindly replay a transition.
 		try {
