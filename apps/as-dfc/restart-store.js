@@ -21,19 +21,13 @@ export function restartStore(db, job, update, connected) {
 		await assertCurrent();
 		await db.query('BEGIN');
 		try {
-			const { rows:[old] } = await db.query(`SELECT j.card_id,j.report_ids,j.total_units,j.signal_pending,
-				j.previous_archives || ARRAY(SELECT DISTINCT archive_file_id FROM as_dfc.documents
-					WHERE job_id=j.id AND archive_file_id IS NOT NULL) AS archives,
-				j.previous_documents || ARRAY(SELECT bitrix_file_id FROM as_dfc.documents
-					WHERE job_id=j.id AND bitrix_file_id IS NOT NULL) AS documents
-				FROM as_dfc.jobs j WHERE j.id=$1 AND requires_review AND review_phase='paused'
-				AND last_progress_at > now()-interval '72 hours' FOR UPDATE`, [job.id]);
+			const { rows:[old] } = await db.query(`DELETE FROM as_dfc.jobs
+				WHERE id=$1 AND requires_review AND review_phase='paused'
+				AND last_progress_at > now()-interval '72 hours' RETURNING card_id,signal_pending`, [job.id]);
 			if (!old) throw new Error('Возврат с ручной стадии не подтверждён');
-			await db.query('DELETE FROM as_dfc.jobs WHERE id=$1', [job.id]);
 			const { rows:[fresh] } = await db.query(`INSERT INTO as_dfc.jobs
-				(card_id, review_phase, previous_archives, previous_documents, report_ids, total_units, signal_pending)
-				VALUES ($1,'clearing',$2,$3,$4,$5,$6) RETURNING *`,
-				[old.card_id, old.archives, old.documents, old.report_ids, old.total_units, old.signal_pending]);
+				(card_id, review_phase, signal_pending) VALUES ($1,'clearing',$2) RETURNING *`,
+				[old.card_id, old.signal_pending]);
 			await db.query('COMMIT');
 			Object.assign(job, fresh);
 		} catch (error) {
@@ -43,6 +37,10 @@ export function restartStore(db, job, update, connected) {
 	}
 	return {
 		assertCurrent, assertConnected, pause, restart,
+		async beginClearing() {
+			await update("review_phase='clearing'");
+			job.review_phase = 'clearing';
+		},
 		recheck: () => db.query('UPDATE as_dfc.jobs SET signal_pending=true WHERE id=$1', [job.id]),
 		cleared: () => update(`review_phase='running',previous_archives='{}',previous_documents='{}',
 			report_ids='{}',total_units=NULL,last_progress_at=now()`),

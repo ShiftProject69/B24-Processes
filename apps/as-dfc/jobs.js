@@ -58,8 +58,8 @@ export function createJobStore(pool) {
 					failed_at=now(), error_stage='RECOVERY', error_position=NULL, error_scope=NULL, next_retry_at=NULL
 					WHERE card_id = $1 AND status = 'active' AND last_progress_at <= now() - interval '72 hours'`, [id]);
 				const { rows: [job] } = await db.query(`SELECT id, status, source_hash, next_retry_at, requires_review,
-					error_code, error_scope, error_position, review_phase, previous_archives, previous_documents,
-					report_ids, total_units, signal_pending, step, (next_retry_at > now()) AS deferred
+					error_code, error_scope, error_position, review_phase, signal_pending, step,
+					(next_retry_at > now()) AS deferred
 					FROM as_dfc.jobs WHERE card_id=$1 AND ((${eligible}) OR
 						(signal_pending AND (status='waiting' OR
 						coalesce(completed_at,last_progress_at) > now()-interval '72 hours')))`, [id]);
@@ -159,7 +159,11 @@ export async function processJob(store, client, id, onReady, report) {
 			const status = Number(item.ufCrm233DfcStatus);
 			const known = !status || status === states.waiting ||
 				(status === states.retry && Boolean(job.error_code));
-			if (first && (!known || hasOutputs(item))) {
+			if (first && status === states.review) {
+				// After expiry only CRM remembers the pause. Record the return before
+				// a Waiting for Documents update can replace Manual Review Required.
+				await save.beginClearing();
+			} else if (first && (!known || hasOutputs(item))) {
 				return interrupt('OUTPUT_CONFLICT', { review:true, beforeStart:true });
 			}
 			if (!isReady(item, finished ? nextStage : stageId)) {
@@ -184,7 +188,7 @@ export async function processJob(store, client, id, onReady, report) {
 			const showProgress = finished || !report ? undefined : text => show('processing', text);
 			await showProgress?.('Подготовка и загрузка документов');
 			const beforeUpload = job.review_phase === 'clearing'
-				? () => atStage('RESET', () => clearOutputs({ client, id, version, job, save }), { code:'RESET_FAILED' })
+				? () => atStage('RESET', () => clearOutputs({ client, id, version, save }), { code:'RESET_FAILED' })
 				: undefined;
 			const result = await onReady(id, { version, finished, progress:save.progress, showProgress,
 				beforeUpload, assertCurrent:save.assertCurrent, assertConnected:save.assertConnected,

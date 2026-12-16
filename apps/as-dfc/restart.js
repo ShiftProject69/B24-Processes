@@ -29,25 +29,19 @@ export async function confirmManual(item, save, report) {
 	await save.reviewSent();
 }
 
-// Clear only confirmed AS:DFC outputs. Never echo user files into a replacement payload.
-export async function clearOutputs({ client, id, version, job, save }) {
+// Only AS:DFC writes these four fields. Source files and the manual count never enter the payload.
+export async function clearOutputs({ client, id, version, save }) {
 	const target = { entityTypeId:1134, id };
-	const owned = new Map([
-		[archiveField, job.previous_archives], [documentField, job.previous_documents],
-		[reportField, job.report_ids]
-	].map(([key, ids]) => [key, new Set(ids.map(String))]));
 	async function inspect() {
 		const { result:{ item } } = await client.DoRequest('crm.item.get', target);
 		if (!sameCard(item, id) || !isReady(item) || sourceVersion(item) !== version ||
 			!files(item, sourceField).length) throw new Error('Изменилась карточка при очистке');
 		const inputs = new Set(files(item, sourceField).map(f => String(f.id)));
-		for (const [field, ids] of owned) {
-			if (files(item, field).some(f => inputs.has(String(f.id)) || !ids.has(String(f.id)))) {
-				throw new ReviewRequired('В поле есть неподтверждённое вложение');
+		if (!Object.hasOwn(item, unitsField)) throw new Error('Отсутствует поле итога ИИ');
+		for (const field of outputFields) {
+			if (files(item, field).some(f => inputs.has(String(f.id)))) {
+				throw new ReviewRequired('В выходном поле есть файл из первичного пакета');
 			}
-		}
-		if (!empty(item[unitsField]) && (job.total_units == null || String(job.total_units) !== String(item[unitsField]))) {
-			throw new ReviewRequired('Неподтверждённый итог');
 		}
 		return item;
 	}

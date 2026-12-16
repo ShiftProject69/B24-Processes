@@ -223,16 +223,105 @@ test('6. Перезапуск после десяти результатов н�
 	assert.equal(f.writes.filter(w => w[archiveField]?.length===0).length,1);
 });
 
-test('Чужое вложение и истёкшая история блокируют очистку', async () => {
+test('Возврат через четыре дня после очистки БД заменяет четыре поля один раз, даже после обрыва', async () => {
+	const f = fixture(2);
+	await complete(f);
+	await pause(f);
+	await sql("UPDATE as_dfc.jobs SET last_progress_at=now()-interval '4 days'");
+	await cleanupExpired(pool);
+	assert.equal(await state(),undefined);
+	assert.equal(await count(),0);
+	const old = structuredClone(f.card);
+	f.files.set(80,{ name:'replacement.pdf', data:Buffer.concat([invoice,Buffer.from('\n')]) });
+	f.card[sourceField] = [ref(80)];
+	const original = fingerprints(f);
+	f.writes.length = 0;
+	f.card.stageId = stageId;
+	f.card[statusField] = null;
+	await f.run();
+	assert.equal((await state()).review_phase,'clearing');
+	assert.equal(f.card.ufCrm233DfcStatus,states.waiting);
+	for (const key of [archiveField,documentField,reportField,unitsField]) assert.deepEqual(f.card[key],old[key]);
+	f.card[statusField] = 10323;
+	f.hooks.write = fields => {
+		if (fields[reportField]?.length === 0) f.disconnect();
+	};
+	await f.run();
+	assert.equal((await state()).review_phase,'clearing');
+	assert.deepEqual(f.card[reportField],[]);
+	assert.equal(f.calls(),2);
+	f.reconnect();
+	await due();
+	await f.run(true);
+	assert.equal(f.card.stageId,nextStage,f.errors.at(-1)?.stack);
+	await f.run();
+	assert.equal(f.calls(),3);
+	assert.equal(f.card[unitsField],2);
+	assert.equal(f.card[manualCount],71);
+	assert.equal(f.writes.filter(w => w[unitsField] === '').length,1);
+	for (const key of [archiveField,documentField,reportField]) {
+		assert.equal(f.writes.filter(w => w[key]?.length === 0).length,1);
+		assert.equal(f.card[key].length,key === reportField ? 2 : 1);
+		assert.ok(f.card[key].every(file => !old[key].some(prev => prev.id === file.id)));
+	}
+	assert.deepEqual(fingerprints(f),original);
+	await verifyReports(f);
+});
+
+test('Возврат без выходных файлов через четыре дня до часовой очистки', async () => {
+	const f = fixture(1);
+	await pause(f);
+	const old = await state();
+	await sql("UPDATE as_dfc.jobs SET last_progress_at=now()-interval '4 days'");
+	f.card.stageId = stageId;
+	await complete(f);
+	assert.notEqual((await state()).id,old.id);
+	assert.equal(f.calls(),1);
+});
+
+test('Правка на ручной стадии после очистки БД: повреждённый архив сохраняет результаты до замены', async () => {
+	const f = fixture(1);
+	await complete(f);
+	await pause(f);
+	await sql("UPDATE as_dfc.jobs SET last_progress_at=now()-interval '4 days'");
+	await cleanupExpired(pool);
+	const old = structuredClone(f.card);
+	f.files.set(2,{ name:'invalid.zip', data:Buffer.from('bad') });
+	f.card[sourceField] = [ref(2)];
+	await f.run();
+	assert.equal((await state()).review_phase,'paused');
+	f.card.stageId = stageId;
+	await f.run();
+	assert.equal(f.card.stageId,manualStage);
+	assert.equal(f.calls(),1);
+	for (const key of [archiveField,documentField,reportField,unitsField]) assert.deepEqual(f.card[key],old[key]);
+	f.card[sourceField] = [ref(1)];
+	f.card.stageId = stageId;
+	await complete(f);
+	assert.equal(f.calls(),2);
+	assert.notDeepEqual(f.card[archiveField],old[archiveField]);
+});
+
+test('Одни старые результаты без статуса ручной проверки не разрешают очистку', async () => {
+	const f = fixture(1);
+	f.card[archiveField] = [ref(999)];
+	await f.run();
+	assert.equal((await state()).error_code,'OUTPUT_CONFLICT');
+	assert.equal(f.card.stageId,manualStage);
+	assert.deepEqual(f.card[archiveField],[ref(999)]);
+	assert.equal(f.calls(),0);
+});
+
+test('Совпадение ID с первичным пакетом блокирует очистку до и после истечения срока', async () => {
 	const f = fixture(2);
 	await complete(f);
 	await pause(f);
 	f.card.stageId = stageId;
-	f.card[documentField].push(ref(999));
+	f.card[documentField].push(ref(1));
 	const original = structuredClone(f.card[documentField]);
 	await f.run();
 	assert.equal(f.card.stageId,manualStage);
-	assert.match(f.card.ufCrm233DfcIssue,/принадлежность/);
+	assert.equal((await state()).error_code,'OUTPUT_CONFLICT');
 	assert.deepEqual(f.card[documentField],original);
 	assert.equal(f.card[reportField].length,2);
 	await sql("UPDATE as_dfc.jobs SET last_progress_at=now()-interval '73 hours'");
@@ -240,6 +329,8 @@ test('Чужое вложение и истёкшая история блоки�
 	assert.equal(await state(),undefined);
 	f.card.stageId = stageId;
 	await f.run();
+	assert.equal(f.card.stageId,manualStage);
+	assert.equal((await state()).error_stage,'RESET');
 	assert.deepEqual(f.card[documentField],original);
 	assert.equal(f.calls(),2);
 });
