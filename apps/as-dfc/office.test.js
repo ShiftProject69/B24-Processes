@@ -40,6 +40,9 @@ function xls() {
 	XLS.utils.book_set_sheet_visibility(book, 2, 1);
 	return XLS.write(book, { type: 'buffer', bookType: 'xls' });
 }
+const excelSheets = ['A','B'].map((name, i) => ({
+	name, rows: [{ row: 1, from: 1, cells: { A1: i ? '0' : 'abc' }, to: 1 }]
+}));
 const samples = [
 	['a.doc', doc, 'Umowa nr 123'], ['b.xls', xls(), 'abc\n0'], ['c.odt', odt, 'Umowa\nNr  123'],
 	['d.ods', ods, 'PLN\nPLN\n0\nPLN\nPLN\n0\n12,50'], ['e.rtf', rtf, 'Cena łł\nPLN']
@@ -49,7 +52,8 @@ for (const [name, data, expected] of samples) {
 		const result = await prepareDocument(name, data);
 		assert.equal(result.text, expected);
 		assert.equal(result.characters, expected.replaceAll('\n', '').length);
-		assert.deepEqual(result.textPages, [expected]);
+		if (name.endsWith('.xls')) assert.deepEqual(result.sheets, excelSheets);
+		else assert.deepEqual(result.textPages, [expected]);
 	});
 }
 
@@ -62,10 +66,10 @@ test('office archive keeps five positions, sends text and restores both reports'
 	const result = await classifyPackage(input, { model: 'mock', createResponse: async request => {
 		const part = request.input[0].content[1];
 		assert.equal(part.type, 'input_text');
-		sent.push(JSON.parse(part.text)[0]);
+		sent.push(JSON.parse(part.text));
 		return answer({ documents: [{ kind: 'contract', currency: null, pages: pages('pl') }], issues: [] });
 	} });
-	assert.deepEqual(sent, samples.map(s => s[2]));
+	assert.deepEqual(sent, samples.map(([name,,text]) => name.endsWith('.xls') ? excelSheets : [text]));
 	assert.equal(result.units, 10);
 	const date = new Date('2026-12-14T12:00:00Z');
 	const reports = await createReports(result, date);

@@ -24,7 +24,7 @@ export async function legacyOffice(data, extension) {
 			const cell = sheet[key];
 			if (cell.v == null || cell.t === 'z') continue;
 			const value = XLS.utils.format_cell(cell);
-			if (value) values.push(value);
+			if (value) values.push({ sheet: name, row: r + 1, address: key, value });
 		}
 	}
 	return values;

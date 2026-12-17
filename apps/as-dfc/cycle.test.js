@@ -294,7 +294,7 @@ for (const unknown of [false, true]) {
 			'0005/mail.eml/body.txt','0005/mail.eml/0001/invoice.pdf'];
 		const onePage = {kind:'other', currency:null, pages:[{number:1, language:'pl'}]};
 		const cases = [
-			['input_file',mixed,mixedDocs], ['input_text','Opis kosztów',[onePage]],
+			['input_file',mixed,mixedDocs], ['input_text',{ name:'Opis', rows:[{row:1,from:1,to:1,cells:{A1:'Opis kosztów'}}] },[onePage]],
 			['input_image',null,[{...invoiceDoc,pages:onePage.pages}]],
 			['input_text',':20:TEST\n:86:Opłata',[{...onePage,kind:'statement'}]],
 			['input_text',body,[onePage]], ['input_file',invoice,[invoiceDoc]]

@@ -30,7 +30,10 @@ test('500 знаков договора и 500 знаков выписки на 
 	const file = { id:1, name:'pakiet.xlsx', data:await source.xlsx.writeBuffer() };
 	for (const kinds of [['statement', 'contract'], ['contract', 'statement']]) {
 		const result = await classifyPackage([file], { model:'test', createResponse:async request => {
-			assert.deepEqual(JSON.parse(request.input[0].content[1].text), [contract + '\n' + statement]);
+			assert.deepEqual(JSON.parse(request.input[0].content[1].text), [
+				{ name:'Umowa', rows:[{ row:1, from:1, to:1, cells:{ A1:contract } }] },
+				{ name:'Wyciąg', rows:[{ row:1, from:1, to:1, cells:{ A1:statement } }] }
+			]);
 			return answer({ documents:kinds.map(kind => ({ kind, currency:null, pages:[{number:1, language:'pl'}] })), issues:[] });
 		}});
 		assert.equal(result.units, 2);

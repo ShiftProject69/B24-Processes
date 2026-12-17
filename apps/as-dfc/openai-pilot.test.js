@@ -109,3 +109,33 @@ test('одинаковые входные тексты учитываются д
 	assert.equal(incomplete.units, null);
 	assert.match(incomplete.files[1].issues[0], /unknown/);
 });
+
+test('Excel сохраняет строки между страницами, скрытые значения и разметка не входят в расчёт', async () => {
+	const book = new ExcelJS.Workbook();
+	const sheet = book.addWorksheet('Saldo');
+	sheet.getCell('A1').value = 'a'.repeat(1124);
+	sheet.getCell('B1').value = 'hidden';
+	sheet.getColumn(2).hidden = true;
+	sheet.getCell('C1').value = '😀0';
+	sheet.addRow(['hidden']).hidden = true;
+	book.addWorksheet('hidden', {state:'hidden'}).getCell('A1').value = 'secret';
+	book.addWorksheet('Operacje').getCell('B5').value = 'FV 123';
+	const files = [{ id: 1, name: 'test.xlsx', data: await book.xlsx.writeBuffer() }];
+	const options = { model:'mock', stopOnReview:true, createResponse:async request => {
+		const [lead, payload] = request.input[0].content;
+		assert.match(lead.text, /Число расчётных страниц: 2/);
+		assert.match(request.instructions, /statement всегда возвращай currency=null/);
+		assert.deepEqual(JSON.parse(payload.text), [
+			{ name:'Saldo', rows:[{ row:1, from:1, to:2, cells:{ A1:'a'.repeat(1124), C1:'😀0' } }] },
+			{ name:'Operacje', rows:[{ row:5, from:2, to:2, cells:{ B5:'FV 123' } }] }
+		]);
+		return answer({ documents:[{ kind:'statement', currency:null, pages:pages('pl','pl') }], issues:[] });
+	} };
+	const result = await classifyPackage(files, options);
+	assert.equal(result.files[0].characters, 1132);
+	assert.equal(result.units, 2);
+	for (const [currency, error] of [['PLN', /Проверить валюту/], [null, /пропущены страницы/]]) {
+		await assert.rejects(classifyPackage(files, { ...options, createResponse:async () =>
+			answer({ documents:[{ kind:'statement', currency, pages:pages('pl') }], issues:[] }) }), error);
+	}
+});

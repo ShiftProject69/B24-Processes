@@ -75,9 +75,12 @@ async function requestClassification(prepared, file, model, createResponse) {
 	let content;
 	if (text) {
 		if (!prepared.text.trim()) throw new ReviewRequired('В файле отсутствует читаемый текст');
+		const layout = prepared.sheets
+			? 'Excel. JSON-массив листов (name) со строками (rows). В каждой строке row — номер строки, cells — адреса и значения ячеек. Строка целиком относится к расчётным страницам от from до to включительно. Учитывай каждую страницу диапазона, даже если строка одна. Нумерация страниц сквозная по всей книге.'
+			: 'Расчётные страницы текста в порядке следования, нумерация с 1. Далее передан JSON-массив строк, одна строка на страницу. В таблицах и XML в квадратных скобках может стоять контекст значения: координаты ячейки или путь XML с атрибутами. Он помогает отличить выписку, в том числе CAMT.053 или MT940, от фактуры. Язык определяй по содержимому документа.';
 		content = [
-			{ type: 'input_text', text: 'Расчётные страницы текста в порядке следования, нумерация с 1. Далее передан JSON-массив строк, одна строка на страницу. В таблицах и XML в квадратных скобках может стоять контекст значения: координаты ячейки или путь XML с атрибутами. Он помогает отличить выписку, в том числе CAMT.053 или MT940, от фактуры. Язык определяй по содержимому документа.' },
-			{ type: 'input_text', text: JSON.stringify(prepared.textPages) }
+			{ type: 'input_text', text: `Число расчётных страниц: ${prepared.calculatedPages}. ${layout}` },
+			{ type: 'input_text', text: JSON.stringify(prepared.sheets ?? prepared.textPages) }
 		];
 	} else if (prepared.kind === 'images') {
 		content = [
@@ -106,6 +109,11 @@ async function requestClassification(prepared, file, model, createResponse) {
 			'При частичном переводе выбери язык основной части по смыслу: для договора учитывай условия и обязательства сторон. Перевод только заголовка, подписей полей или реквизитов не меняет язык основного текста.',
 			'Например, при двуязычном заголовке и условиях только на английском выбери other, при условиях только на польском — pl.',
 			'При нечитаемом содержимом или неразличимых границах верни причину в issues. При ясной классификации issues пуст.',
+			...(text && !file.mailBody ? [
+				'В банковской выписке операции, упоминания фактур, их номера и назначения платежей не являются отдельными документами. Не выделяй из них invoice, bill, pro_forma или other. Самостоятельные документы учитывай отдельно.',
+				'Выписка может занимать несколько листов, включая сводку и операции. Для statement всегда возвращай currency=null, даже если указана валюта счёта или платежей. Язык определяй по основному тексту, а не по отдельным платежам.',
+				`Проверь, что pages охватывает все ${prepared.calculatedPages} расчётные страницы с 1 по ${prepared.calculatedPages} без пропусков. Для одной выписки на весь файл верни один statement и перечисли в нём каждую страницу отдельным объектом number и language.`
+			] : []),
 			...(file.mailBody ? ['Это текст письма. Верни один документ вида other, currency=null, укажи язык каждой страницы.'] : []),
 			'Не вычисляй тариф и не возвращай персональные данные.'
 		].join(' '),
@@ -124,7 +132,7 @@ async function requestClassification(prepared, file, model, createResponse) {
 }
 
 // Bump these when preparation/instructions or tariff rules change.
-export const ruleVersions = { prompt: 'as-dfc-2', tariff: 'as-dfc-1' };
+export const ruleVersions = { prompt: 'as-dfc-3', tariff: 'as-dfc-1' };
 
 function storagePages(documents, priced, start) {
 	return documents.flatMap(({ kind, currency, pages }, i) => {

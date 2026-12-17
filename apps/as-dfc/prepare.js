@@ -19,6 +19,8 @@ function decodeText(data, fallback = 'utf-8') {
 	return new TextDecoder(encoding, { fatal: true }).decode(data);
 }
 
+const pageSize = 1125;
+
 function textResult(blocks) {
 	let characters = 0;
 	const textPages = [];
@@ -34,7 +36,7 @@ function textResult(blocks) {
 		for (const character of value) {
 			if (!page) page = label;
 			page += character;
-			if (++characters % 1125 === 0) {
+			if (++characters % pageSize === 0) {
 				textPages.push(page);
 				page = '';
 			}
@@ -63,6 +65,26 @@ function cellText(cell, date1904) {
 	throw new Error('Неизвестный тип ячейки ' + cell.address);
 }
 
+// Only displayed cell values count towards the tariff. Keep every row intact
+// for the model, including rows that span more than one calculated page.
+function workbookResult(cells) {
+	const sheets = [];
+	let characters = 0;
+	for (const { sheet, row, address, value } of cells) {
+		if (sheets.at(-1)?.name !== sheet) sheets.push({ name: sheet, rows: [] });
+		const rows = sheets.at(-1).rows;
+		if (rows.at(-1)?.row !== row) {
+			rows.push({ row, from: Math.floor(characters / pageSize) + 1, cells: {} });
+		}
+		const current = rows.at(-1);
+		current.cells[address] = value;
+		for (const _ of value) characters++;
+		current.to = Math.ceil(characters / pageSize);
+	}
+	return { kind: 'text', text: cells.map(cell => cell.value).join('\n'), sheets,
+		originalPages: null, characters, calculatedPages: Math.ceil(characters / pageSize) };
+}
+
 async function prepareWorkbook(data) {
 	const book = new ExcelJS.Workbook();
 	await book.xlsx.load(data);
@@ -74,11 +96,11 @@ async function prepareWorkbook(data) {
 			row.eachCell((cell, column) => {
 				if (sheet.getColumn(column).hidden) return;
 				const value = cellText(cell, book.properties.date1904);
-				if (value) blocks.push(value);
+				if (value) blocks.push({ sheet: sheet.name, row: row.number, address: cell.address, value });
 			});
 		});
 	}
-	return textResult(blocks);
+	return workbookResult(blocks);
 }
 
 function xmlParser() {
@@ -156,7 +178,8 @@ export async function prepareDocument(path, data) {
 	if (ext === '.rtf' || (ext === '.doc' && data.toString('ascii', 0, 5) === '{\\rtf')) {
 		return textResult((await rtfText(data)).split(/\r?\n/).filter(Boolean));
 	}
-	if (ext === '.doc' || ext === '.xls') return textResult(await legacyOffice(data, ext));
+	if (ext === '.xls') return workbookResult(await legacyOffice(data, ext));
+	if (ext === '.doc') return textResult(await legacyOffice(data, ext));
 	if (['.docx', '.xlsx', '.odt', '.ods'].includes(ext)) return prepareOffice(data, ext);
 	if (ext === '.csv' || ext === '.tsv') return textResult(await tableValues(decodeText(data), ext));
 	if (ext === '.xml') {
