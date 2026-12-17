@@ -1,5 +1,5 @@
 import { manualStage, states } from './processing-status.js';
-import { archiveField, documentField, sourceField } from './upload.js';
+import { archiveField, documentField, journalField, sourceField } from './upload.js';
 import { nextStage, reportField, unitsField } from './publish.js';
 import { stageId, statusField } from './queue.js';
 
@@ -10,6 +10,7 @@ const expectedFields = [
 	['ufCrm233DfcNextRetry', ['datetime'], false],
 	['ufCrm233DfcIssue', ['string'], false],
 	[sourceField, ['file'], true],
+	[journalField, ['string'], false],
 	[archiveField, ['file'], true],
 	[documentField, ['file'], true],
 	[reportField, ['file'], true],

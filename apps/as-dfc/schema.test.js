@@ -12,6 +12,7 @@ function portal() {
 		ufCrm233DfcNextRetry: { type:'datetime', isMultiple:false },
 		ufCrm233DfcIssue: { type:'string', isMultiple:false },
 		ufCrm233ShiftIntakeState: { type: 'enumeration', isMultiple: false, items: [{ ID: '10323' }] },
+		ufCrm233ShiftIntakeJournal: { type:'string', isMultiple:false },
 		ufCrm233ShiftSubmissionId: { type: 'string', isMultiple: false },
 		ufCrm233ShiftReportVersion: { type: 'integer', isMultiple: false },
 		[unitsField]: { type: 'double', isMultiple: false }

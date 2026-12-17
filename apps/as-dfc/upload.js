@@ -8,6 +8,7 @@ import { isReady, nextStage, stageId } from './queue.js';
 import { buildZipParts } from './zip-parts.js';
 
 export const archiveField = 'ufCrm233_1796953933415';
+export const journalField = 'ufCrm233ShiftIntakeJournal';
 export const sourceField = 'ufCrm233_1743773060741';
 export const documentField = 'ufCrm233_1776669602385';
 const digest = data => createHash('sha256').update(data).digest('hex');
@@ -29,9 +30,30 @@ export function documentName({ path, position }) {
 	return stem + suffix;
 }
 
+export class InvalidShiftJournal extends Error {}
+
+export function sourceFiles(item) {
+	const entries = files(item, sourceField);
+	const raw = item[journalField];
+	if (raw == null || raw === '') return entries;
+	let receipts;
+	try {
+		receipts = JSON.parse(raw)?.receipts;
+	} catch {
+		throw new InvalidShiftJournal('Не удалось прочитать журнал SHIFT');
+	}
+	const pdf = receipts?.pdf;
+	const validId = typeof pdf === 'string' ? /^[1-9]\d*$/.test(pdf) : Number.isSafeInteger(pdf) && pdf > 0;
+	if (!validId || Object.keys(receipts).some(key => key !== 'pdf' && String(receipts[key]) === String(pdf))) {
+		throw new InvalidShiftJournal('Не удалось определить ID анкеты SHIFT');
+	}
+	// The manager may replace client files. Only the service PDF has a reserved ID.
+	return entries.filter(file => String(file.id) !== String(pdf));
+}
+
 export function sourceVersion(item) {
 	// Order determines inventory positions. SHIFT metadata may be filled in later.
-	return JSON.stringify(files(item, sourceField).map(file => String(file.id)));
+	return JSON.stringify(sourceFiles(item).map(file => String(file.id)));
 }
 
 export function createFileUploader({ client, readFile, zipField, partLimit, validateInventory, reconcileDelayMs = 1000 }) {
@@ -55,7 +77,7 @@ export function createFileUploader({ client, readFile, zipField, partLimit, vali
 
 
 		async function* attachments() {
-			for (const [index, file] of files(initial, sourceField).entries()) {
+			for (const [index, file] of sourceFiles(initial).entries()) {
 				const attachment = await atStage('DOWNLOAD', () => readFile(file),
 					{ scope:'source', position:index + 1, code:'DOWNLOAD_FAILED' });
 				yield { ...attachment, id: file.id };

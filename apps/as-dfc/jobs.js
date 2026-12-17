@@ -5,7 +5,7 @@ import { atStage, failureInfo } from './diagnostics.js';
 import { createHash } from 'node:crypto';
 import { isReady, stageId, nextStage } from './queue.js';
 import { documentProgress } from './progress.js';
-import { sourceVersion } from './upload.js';
+import { InvalidShiftJournal, sourceVersion } from './upload.js';
 
 // A paused job can still owe CRM a notification. Only publish its status, never reprocess files.
 const pendingReview = `requires_review AND step = 'publishing' AND status = 'interrupted'
@@ -123,8 +123,8 @@ export async function processJob(store, client, id, onReady, report) {
 					await save.restart();
 				} else {
 					if (job.step !== 'publishing' && save.restart) return;
-					const current = sourceVersion(initial);
-					if (job.source_hash && job.source_hash !== hashVersion(current)) return;
+					const current = job.error_code === 'SHIFT_JOURNAL_INVALID' ? undefined : sourceVersion(initial);
+					if (current !== undefined && job.source_hash && job.source_hash !== hashVersion(current)) return;
 					const info = { review:true, scope:job.error_scope, position:job.error_position };
 					if (report && await report(failureStatus(job.error_code, info), current)) await save.reviewSent();
 					return;
@@ -205,7 +205,9 @@ export async function processJob(store, client, id, onReady, report) {
 					return confirmManual(latest, save, report);
 				}
 			}
-			const info = failureInfo(error);
+			const info = error instanceof InvalidShiftJournal
+				? { code:'SHIFT_JOURNAL_INVALID', stage:'CHECK_CARD', review:true }
+				: failureInfo(error);
 			await interrupt(info?.code ?? 'PROCESSING_FAILED', {
 				...info, stage: info?.stage ?? (activated ? 'PROCESSING' : 'CHECK_CARD'),
 				waiting: waiting && !activated, beforeStart: !activated

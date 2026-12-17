@@ -2,7 +2,7 @@ import { ruleVersions } from './classify.js';
 import { createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createReports } from './reports.js';
-import { sourceVersion, sourceField, documentField, archiveField } from './upload.js';
+import { sourceVersion, sourceFiles, documentField, archiveField } from './upload.js';
 import { files, verifiedFiles } from './verified-files.js';
 import { isReady, nextStage } from './queue.js';
 
@@ -21,7 +21,7 @@ export function reportContext(id, item) {
 		shiftVersion: String(item.ufCrm233ShiftReportVersion ?? '').trim() || '—',
 		fingerprint: digest(sourceVersion(item)),
 		tariff: ruleVersions.tariff,
-		attachments: files(item, sourceField).length
+		attachments: sourceFiles(item).length
 	};
 }
 

@@ -463,3 +463,46 @@ test('Пустой первичный пакет после возврата с�
 	for (const key of [archiveField,documentField,reportField,unitsField,manualCount]) assert.deepEqual(f.card[key],old[key]);
 	assert.equal(f.calls(),2);
 });
+
+test('SHIFT: исключаем только ID анкеты, сохраняем одноимённый документ и повторяем расчёт после правки', async () => {
+	const f = fixture(2);
+	f.card.ufCrm233ShiftIntakeJournal = JSON.stringify({ receipts:{ pdf:'2', client:1 } });
+	// No download is possible for the excluded file. Its name must not affect selection.
+	f.files.set(2, { name:'invoice-1.pdf', get data() { throw new Error('Скачана анкета'); } });
+	await f.run();
+	assert.equal(f.card.stageId, nextStage, f.errors.at(-1)?.stack);
+	assert.equal(f.calls(), 1);
+	assert.equal(f.card[unitsField], 2);
+	assert.deepEqual(f.card[sourceField], [ref(1), ref(2)]);
+	assert.equal(f.card[documentField].length, 1);
+	assert.equal((await state()).source_hash, createHash('sha256').update('["1"]').digest('hex'));
+	assert.deepEqual((await sql('SELECT source_file_id::text AS id FROM as_dfc.documents')).rows, [{ id:'1' }]);
+	await pause(f);
+	f.files.set(3, { name:'replacement.pdf', data:invoice });
+	f.card[sourceField] = [ref(2), ref(3)];
+	f.card.stageId = stageId;
+	await f.run();
+	assert.equal(f.card.stageId, nextStage, f.errors.at(-1)?.stack);
+	assert.equal(f.calls(), 2);
+	assert.deepEqual(f.card[sourceField], [ref(2), ref(3)]);
+	assert.deepEqual((await sql('SELECT source_file_id::text AS id FROM as_dfc.documents')).rows, [{ id:'3' }]);
+});
+
+test('SHIFT: только анкета или испорченный журнал — ручная проверка до очистки и вызова ИИ', async () => {
+	for (const [journal, code] of [
+		['{"receipts":{"pdf":1}}', 'EMPTY_SOURCE'], ['{', 'SHIFT_JOURNAL_INVALID'],
+		['{"receipts":{}}', 'SHIFT_JOURNAL_INVALID'], ['{"receipts":{"pdf":1,"client":"1"}}', 'SHIFT_JOURNAL_INVALID']
+	]) {
+		await sql('DELETE FROM as_dfc.jobs');
+		const f = fixture(1);
+		f.card.ufCrm233ShiftIntakeJournal = journal;
+		f.card.ufCrm233DfcStatus = states.review;
+		f.card[unitsField] = 9;
+		await f.run();
+		assert.equal((await state()).error_code, code);
+		assert.equal(f.card.stageId, manualStage);
+		assert.equal(f.calls(), 0);
+		assert.equal(f.card[unitsField], 9);
+		assert.deepEqual(f.card[sourceField], [ref(1)]);
+	}
+});

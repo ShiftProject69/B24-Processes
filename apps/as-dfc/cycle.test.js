@@ -497,7 +497,11 @@ test('сводка карточки: один ZIP и один PDF дают тр�
 	assert.deepEqual(regenerated.xlsx, xlsx);
 });
 
-test('восемь ставок: 8 PDF, 10 страниц, 18 единиц и одна ставка за три страницы фактуры', async () => {
+test('восемь ставок: 8 PDF, 10 страниц, 18 единиц и одна ставка за три страницы фактуры', () => checkEightRates(false));
+test('SHIFT: 9 вложений, 8 в ZIP и в рапортах, восстановление после Excel без повторной классификации',
+	() => checkEightRates(true));
+
+async function checkEightRates(shift) {
 	const { eightRateInputs } = await import('./fixtures/eight-rates.js');
 	const inputs = await eightRateInputs();
 	const expected = [1, 2, 2, 4, 1, 2, 2, 4];
@@ -509,7 +513,7 @@ test('восемь ставок: 8 PDF, 10 страниц, 18 единиц и о
 		['other', null, 'pl'], ['other', null, 'other']
 	];
 	const seen = new Set();
-	const p = pilot(null, false, { createResponse: async request => {
+	const p = pilot(shift ? 'xlsx' : null, false, { createResponse: async request => {
 		const bytes = Buffer.from(request.input[0].content[1].file_data.split(',')[1], 'base64');
 		const i = inputs.findIndex(file => file.data.equals(bytes));
 		assert.ok(i >= 0 && !seen.has(i));
@@ -519,10 +523,32 @@ test('восемь ставок: 8 PDF, 10 страниц, 18 единиц и о
 		return answer({ documents: [{ kind, currency, pages }], issues: [] });
 	} }, undefined, { inputs, documentCount: 8 });
 	p.card.ufCrm233ShiftIntakeState = 10323;
+	if (shift) {
+		p.files.set(9, { name:'Accounting report.pdf', data:invoice });
+		p.card[sourceField].splice(3, 0, ref(9));
+		p.card.ufCrm233ShiftIntakeJournal = JSON.stringify({ receipts:{ pdf:9 } });
+	}
 	const queue = p.queue();
 	await queue.poll();
 	await queue.whenIdle();
-	if (p.errors.length) throw p.errors[0];
+	if (shift) {
+		assert.equal(p.events.at(-1), 'xlsx', p.errors[0]?.stack);
+		assert.equal(p.errors.length, 1);
+		p.reconnect();
+		const retry = p.queue();
+		await retry.poll();
+		await retry.whenIdle();
+		assert.equal(p.errors.length, 1, p.errors[1]?.stack);
+		assert.equal(p.card[sourceField].length, 9);
+		assert.equal(p.card[sourceField][3].id, 9);
+		assert.equal(p.card[archiveField].length, 1);
+		const zip = await (await import('yauzl')).default.fromBufferPromise(p.files.get(p.card[archiveField][0].id).data);
+		const names = [];
+		try {
+			for await (const entry of zip.eachEntry()) names.push(entry.fileName);
+		} finally { zip.close(); }
+		assert.deepEqual(names, inputs.map((f,i) => String(i+1).padStart(4,'0') + '/' + f.name));
+	} else if (p.errors.length) throw p.errors[0];
 	assert.equal(seen.size, 8);
 	assert.equal(p.card.stageId, nextStage);
 	assert.equal(p.card[unitsField], 18);
@@ -532,6 +558,7 @@ test('восемь ставок: 8 PDF, 10 страниц, 18 единиц и о
 	const [summary, files, lines] = book.worksheets;
 	assert.deepEqual([summary.getCell('B2').value, summary.getCell('B3').value,
 		summary.getCell('B4').result, summary.getCell('B5').result], [8, 8, 10, 18]);
+	assert.equal(summary.getCell('B10').value, 8);
 	assert.equal(files.rowCount, 9);
 	assert.equal(lines.rowCount, 9);
 	for (const [i, units] of expected.entries()) {
@@ -544,7 +571,7 @@ test('восемь ставок: 8 PDF, 10 страниц, 18 единиц и о
 	const inventory = await buildInventory(inputs.map((file, i) => ({ ...file, id: i + 1 })));
 	const restored = await readReportCalculation(xlsx, inventory);
 	assert.deepEqual((await createReports(restored, book.created)).pdf, pdf);
-});
+}
 
 test('составной PDF, переводы и две копии: повтор после Excel не удваивает начисления', async () => {
 	const { complexRateInputs } = await import('./fixtures/eight-rates.js');
