@@ -51,15 +51,36 @@ function sameDate(a, b) {
 	return b ? Date.parse(a) === Date.parse(b) : !a;
 }
 
+// crm.item.update applies the REST user's timezone conversion again for these
+// datetime fields. Send the user's wall clock with the portal offset, but
+// always verify the original instant on readback.
+const userClocks = new WeakMap();
+async function dateFields(client, dateStart, updated, retry) {
+	const offset = dateStart?.match(/[+-]\d\d:\d\d$/)?.[0];
+	if (!offset) return { ufCrm233DfcUpdated: updated, ufCrm233DfcNextRetry: retry };
+	let clock = userClocks.get(client);
+	if (!clock) {
+		const { result } = await client.DoRequest('user.current');
+		if (!result.TIME_ZONE) throw new Error('AS:DFC: не задан часовой пояс пользователя Битрикс24');
+		clock = new Intl.DateTimeFormat('sv-SE', {
+			timeZone: result.TIME_ZONE, year:'numeric', month:'2-digit', day:'2-digit',
+			hour:'2-digit', minute:'2-digit', second:'2-digit', hourCycle:'h23'
+		});
+		userClocks.set(client, clock);
+	}
+	const encode = value => clock.format(Date.parse(value)).replace(' ', 'T') + offset;
+	return { ufCrm233DfcUpdated: encode(updated), ufCrm233DfcNextRetry: retry ? encode(retry) : '' };
+}
+
 export function statusWriter(client, id) {
 	const target = { entityTypeId: 1134, id };
-	const read = async () => (await client.DoRequest('crm.item.get', target)).result.item;
+	const read = () => client.DoRequest('crm.item.get', target);
 	return async ({ state, progress, issue = '', retryAt, manual = false }, version) => {
 		const expected = manual ? manualStage : state === 'completed' ? nextStage : stageId;
 		const destination = state === 'review' ? manualStage : expected;
 		const matches = item => Number(item?.id) === id && Number(item.categoryId) === 395 &&
 			(version === undefined || sourceVersion(item) === version);
-		const current = await read();
+		const { result:{ item:current }, time } = await read();
 		if (!matches(current) || current.stageId !== expected) return false;
 		if (version !== undefined && !isReady(current, expected)) return false;
 		const fields = {
@@ -73,13 +94,14 @@ export function statusWriter(client, id) {
 			current.ufCrm233DfcProgress === progress && (current.ufCrm233DfcIssue || '') === issue &&
 			sameDate(current.ufCrm233DfcNextRetry, fields.ufCrm233DfcNextRetry)) return true;
 		if (destination !== expected) fields.stageId = destination;
+		const dates = await dateFields(client, time?.date_start, fields.ufCrm233DfcUpdated, fields.ufCrm233DfcNextRetry);
 		// A timeout may happen after CRM commits the update. Never blindly replay a transition.
 		try {
-			await client.DoRequest('crm.item.update', { ...target, fields });
+			await client.DoRequest('crm.item.update', { ...target, fields: { ...fields, ...dates } });
 		} catch {
 			// Confirm the actual state below, including when the response was lost.
 		}
-		const item = await read();
+		const { result:{ item } } = await read();
 		if (!matches(item) || item.stageId !== destination ||
 			Number(item.ufCrm233DfcStatus) !== states[state] || item.ufCrm233DfcProgress !== progress ||
 			(item.ufCrm233DfcIssue || '') !== issue ||

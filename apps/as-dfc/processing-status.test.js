@@ -96,3 +96,45 @@ test('смена стадии или вложений во время запро
 		assert.equal(writes.length, 2);
 	}
 });
+
+test('даты №2723: портал +03, пользователь Варшава, потеря ответа и повтор без дубля', async t => {
+	t.mock.timers.enable({ apis:['Date'], now:Date.parse('2026-12-17T12:56:06Z') });
+	const { item } = setup();
+	let profiles = 0;
+	const writes = [];
+	const client = { async DoRequest(method, { fields } = {}) {
+		if (method === 'user.current') {
+			profiles++;
+			return { result:{ TIME_ZONE:'Europe/Warsaw' } };
+		}
+		if (method === 'crm.item.get') return {
+			result:{ item:structuredClone(item) }, time:{ date_start:'2026-12-17T15:56:06+03:00' }
+		};
+		assert.equal(method, 'crm.item.update');
+		writes.push(fields);
+		Object.assign(item, fields);
+		for (const key of ['ufCrm233DfcUpdated', 'ufCrm233DfcNextRetry']) {
+			if (!fields[key]) continue;
+			const zone = fields[key].slice(5, 7) === '07' ? '+02:00' : '+01:00';
+			const instant = Date.parse(fields[key].slice(0, 19) + zone);
+			item[key] = new Date(instant + 3 * 3600000).toISOString().slice(0, 19) + '+03:00';
+		}
+		throw new Error('lost response');
+	} };
+	const write = statusWriter(client, 7);
+	for (const [retryAt, sent, stored] of [
+		['2026-12-17T13:01:06.358Z', '2026-12-17T14:01:06+03:00', '2026-12-17T16:01:06+03:00'],
+		['2026-07-17T22:01:06Z', '2026-07-18T00:01:06+03:00', '2026-07-18T01:01:06+03:00']
+	]) {
+		const status = { state:'retry', progress:'Повтор', retryAt };
+		assert.equal(await write(status), true);
+		assert.equal(item.ufCrm233DfcUpdated, '2026-12-17T15:56:06+03:00');
+		assert.equal(writes.at(-1).ufCrm233DfcNextRetry, sent);
+		assert.equal(item.ufCrm233DfcNextRetry, stored);
+		assert.equal(await write(status), true);
+	}
+	assert.equal(writes.length, 2);
+	assert.equal(profiles, 1);
+	await write({ state:'waiting', progress:'Ожидание документов' });
+	assert.equal(item.ufCrm233DfcNextRetry, '');
+});
