@@ -49,3 +49,18 @@ test('при нечитаемой странице весь комплект т�
 	assert.equal(result.files[0].originalPages, 3);
 	assert.match(result.files[0].issues[0], /2/);
 });
+
+test('PDF: выписка и транспортный документ сохраняют проверки валюты и замечаний', async () => {
+	const run = (kind, currency, issues = []) => classifyPackage([{ id:1, name:'test.pdf', data:invoice }], {
+		model:'test', stopOnReview:true, createResponse:async request => {
+			assert.match(request.instructions, /statement всегда возвращай currency=null/);
+			assert.match(request.instructions, /Bill of Lading/);
+			assert.match(request.instructions, /отсутствие специальной категории не является причиной для issues/);
+			return answer({ documents:[{ kind, currency, pages:pages('other','other','other') }], issues });
+		}
+	});
+	assert.equal((await run('statement', null)).units, 6);
+	assert.equal((await run('other', null)).units, 12);
+	await assert.rejects(run('statement', 'USD'), /Проверить валюту/);
+	await assert.rejects(run('other', null, ['Не читается страница']), /ручной проверки/);
+});

@@ -7,6 +7,7 @@ import { crc32 } from 'node:zlib';
 import { imageFormat, prepareImages } from './images.js';
 import { tableValues, xmlValues } from './bank-files.js';
 import ExcelJS from 'exceljs';
+import iconv from 'iconv-lite';
 import SSF from 'ssf';
 import { SaxesParser } from 'saxes';
 import yauzl from 'yauzl';
@@ -17,6 +18,22 @@ function decodeText(data, fallback = 'utf-8') {
 	const encoding = data[0] === 0xff && data[1] === 0xfe ? 'utf-16le' :
 		data[0] === 0xfe && data[1] === 0xff ? 'utf-16be' : fallback;
 	return new TextDecoder(encoding, { fatal: true }).decode(data);
+}
+
+function decodePlainText(data) {
+	try {
+		return decodeText(data);
+	} catch (error) {
+		// Respect explicit Unicode markers. CP852 decodes arbitrary bytes, so
+		// restrict this fallback to bank exports with MT940 transaction fields.
+		if (error.code !== 'ERR_ENCODING_INVALID_ENCODED_DATA' ||
+			(data.length >= 2 && [0xfffe, 0xfeff].includes(data.readUInt16BE(0))) ||
+			(data.length >= 3 && data.readUIntBE(0, 3) === 0xefbbbf)) throw error;
+		const text = iconv.decode(data, 'cp852');
+		if (!/^:20:/m.test(text) || !/^:61:/m.test(text) || !/^:86:/m.test(text) ||
+			/[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(text)) throw error;
+		return text;
+	}
 }
 
 const pageSize = 1125;
@@ -189,6 +206,6 @@ export async function prepareDocument(path, data) {
 		if (header.startsWith('\0<')) encoding = 'utf-16be';
 		return textResult(xmlValues(decodeText(data, encoding), xmlParser()));
 	}
-	if (['.txt', '.mt940', '.sta', '.940'].includes(ext)) return textResult([decodeText(data)]);
+	if (['.txt', '.mt940', '.sta', '.940'].includes(ext)) return textResult([decodePlainText(data)]);
 	throw new Error('Не поддерживается подготовка файла ' + path);
 }

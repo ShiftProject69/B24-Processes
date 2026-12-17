@@ -70,3 +70,21 @@ test('synthetic CSV, TSV, MT940, CAMT.053 and invoice XML through transport and 
 	const restored = await readReportCalculation(reports.xlsx, result.files.map(({path, position, sourceId, size, sha256}) => ({path, position, sourceId, size, sha256})));
 	assert.deepEqual(await createReports(restored, date), reports);
 });
+
+test('MT940: CP852 только при ошибке UTF-8 и наличии банковских полей', async () => {
+	const prefix = ':20:TEST\r\n:61:261217D1,00NTRF\r\n:86:';
+	const cp852 = Buffer.from(prefix + 'Op\x88ata za przelew', 'latin1');
+	const expected = prefix + 'Opłata za przelew';
+	for (const ext of ['txt', 'mt940', 'sta', '940']) {
+		const result = await prepareDocument('bank.' + ext, cp852);
+		assert.equal(result.text, expected);
+		assert.equal(result.characters, expected.length);
+	}
+	for (const data of [Buffer.from(expected), Buffer.from('\ufeff' + expected, 'utf16le')]) {
+		assert.equal((await prepareDocument('bank.txt', data)).text, expected);
+	}
+	for (const bad of [Buffer.from([0x88]), Buffer.concat([cp852, Buffer.of(0)]),
+		Buffer.concat([Buffer.from('\ufeff'), cp852]), Buffer.from(':20:x\n:61:\x88', 'latin1')]) {
+		await assert.rejects(prepareDocument('bad.txt', bad), {code:'ERR_ENCODING_INVALID_ENCODED_DATA'});
+	}
+});
